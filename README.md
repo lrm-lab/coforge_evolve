@@ -2,9 +2,28 @@
 
 **让懂业务、会基本调试的工程师组织一次可复验的垂域后训练。** 用户描述想改进的行为，五个角色分工处理任务设计、诊断、数据合成、独立验题和实验执行。系统先确认模型是否真的有问题，再决定是否值得花下一笔算力。
 
-当前为 Python 3.11+ 技术预览。离线部分只用标准库。CoForge、Polar、LRM Eval、模型服务与 GPU 均为可选外部依赖，运行演示无需配置账号。
+当前为 Python 3.11+ 技术预览。离线部分只用标准库。CoForge、Polar、LRM Eval、模型服务与 GPU 均为可选外部依赖，离线自测无需配置账号。
 
-## 一分钟跑出第一份诊断
+## 在 CoForge 群里启动
+
+新建项目群，先选一位能派单的普通 Agent。把下面的 @research 换成它的账号，直接发到群里。
+
+> @research 请读 https://github.com/lrm-lab/coforge_evolve/tree/feat/evolve-pilot 的 SKILL.md。你担任 Master，挑选四个独立 Agent 加入本群，缺人时给我创建申请。用申报日查联系人案例跑一轮 rehearsal，允许在本群建任务和发交接消息。各自交付和回答问题，重要事项私信我。不要调用被测模型、使用 GPU 或训练。
+
+你可以随时在群里追问、暂停或改方向，也可以分别私聊。演练会使用真实 CoForge 账号、任务和消息，模型评测由固定规则模拟。每位 Agent 仍使用自己原有的运行环境和额度。创建正式账号需有权限的人确认。实际业务请参考[项目群实操](docs/team.md)的 live 示例。
+
+| 入口 | 用途 |
+|---|---|
+| [SKILL.md](SKILL.md) 和 [角色分工](roles/Master.md) | 交给群里的主控读取。CoForge 唤醒成员，各成员按手册调用工具 |
+| [组队](docs/bootstrap.md) 与 [消息](docs/comms.md) | 查询成员、申请补员、公开接力与私信确认 |
+| [运行与恢复](docs/team.md) | 逐步发任务、核对实际交付人、暂停、换目标、恢复 |
+| [多轮决策](docs/evolution.md) | 按题族成绩选复测、拆格、修复、停止或提交训练假设 |
+
+### 只有 Master 有 GPU 权限
+
+默认 `--gpu-owner Master`。Runner 在 CPU 端核对计划，Master 使用自己持有的凭据提交作业，Runner 独立复核报告。也支持启动时明确指定 `--gpu-owner Runner`。执行前仍需独立验题和预算授权。见[真实评测与 GPU 交接](docs/team.md#真实评测反馈与纠偏)。
+
+## 开发者离线自测
 
 在仓库根目录执行，输出目录请用新路径。
 
@@ -61,7 +80,7 @@ flowchart TD
 
 | 模块 | 已提供的入口 | 上线前需要什么 |
 |---|---|---|
-| [CoForge 五角色](docs/coforge.md) | 生成任务清单，选择性创建父子任务及依赖 | 官方 Agent CLI、原始消息、频道权限和已有角色 |
+| [群里协作](docs/team.md) | 逐步派单、认领、回执核对和多轮决策。另有[静态任务板](docs/coforge.md) | 官方 Agent CLI、原始消息、频道和派单权限、在线成员 |
 | [网格与合成](docs/implementation.md) | 时间边界插件、成对 JSON 导入、反例检查、下一轮提案 | 新领域的业务规则、可靠验证器与真实数据授权 |
 | [Polar](docs/polar.md) | HTTP 提交、轮询恢复、轨迹核验、独立评分回执合并 | Gateway、受限网络、Pi 镜像、模型与受控日志 |
 | [LRM Eval 与训练](docs/implementation.md) | Harbor 题包、评分记录核对、显式调用外部 TRL 训练入口 | Docker、Pi、OpenEnv、vLLM、固定 TRL 版本与执行预算 |

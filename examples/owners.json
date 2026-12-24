@@ -1,0 +1,7 @@
+{
+  "Master": "@research",
+  "Diagnosis": "@diagnosis",
+  "Generator": "@generator",
+  "Verifier": "@verifier",
+  "Runner": "@runner"
+}

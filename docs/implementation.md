@@ -2,7 +2,7 @@
 
 **第一版目标**　让一名懂应用、会看日志的研发人员，提出一个业务目标，确认正反例，完成一次成本可控、有独立验收的模型改进实验。若证据表明不适合训练，交付停止原因和可复现的失败案例。
 
-先用一个模型、一种 Pi 配置、一个业务能力验证。主控、诊断、合成和验题可运行在 CPU 主机，只有 Runner 持有远程执行权限。独立端保管终验，部署位置可选独立账号或服务。无需为每个角色部署一套模型。
+先用一个模型、一种 Pi 配置、一个业务能力验证。五个 Agent 可运行在 CPU 主机，默认只有 Master 持有远程 GPU 权限。Runner 准备计划并复核结果。若显式选用 `--gpu-owner Runner`，改由 Runner 提交作业。独立端保管终验，部署位置可选独立账号或服务。无需为每个角色部署一套模型。
 
 ## 1. 第一轮业务案例
 
@@ -73,7 +73,7 @@ python3 "$LRM/run.py" pilot-train --config runs/pilot/control/harbor/harbor.toml
   --api-format openai_chat_completions --attempts 4 --concurrent 1 --batch pilot --plan
 ```
 
-确认计划后，由 Runner 传入审核时保存的 `plan_digest`。以下第一条会真实发起诊断。执行前锁定实例和成本上限，确认代理、工具和 Docker 环境已通过单题检查。
+确认计划后，由持有 GPU 权限的执行者传入审核时保存的 `plan_digest`。以下第一条会真实发起诊断。执行前锁定实例和成本上限，确认代理、工具和 Docker 环境已通过单题检查。
 
 ```bash
 python3 -m coforge_evolve lrm runs/pilot --framework "$LRM" \
