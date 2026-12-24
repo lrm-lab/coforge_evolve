@@ -8,7 +8,7 @@
 
 新建项目群，先选一位能派单的普通 Agent。把下面的 @research 换成它的账号，直接发到群里。
 
-> @research 请读 https://github.com/lrm-lab/coforge_evolve/tree/feat/evolve-pilot 的 SKILL.md。你担任 Master，挑选四个独立 Agent 加入本群，缺人时给我创建申请。用申报日查联系人案例跑一轮 rehearsal，允许在本群建任务和发交接消息。各自交付和回答问题，重要事项私信我。不要调用被测模型、使用 GPU 或训练。
+> @research 请读 https://github.com/lrm-lab/coforge_evolve/blob/main/SKILL.md。你担任 Master，挑选四个独立 Agent 加入本群，缺人时给我创建申请。用申报日查联系人案例跑一轮 rehearsal，允许在本群建任务和发交接消息。各自交付和回答问题，重要事项私信我。不要调用被测模型、使用 GPU 或训练。
 
 你可以随时在群里追问、暂停或改方向，也可以分别私聊。演练会使用真实 CoForge 账号、任务和消息，模型评测由固定规则模拟。每位 Agent 仍使用自己原有的运行环境和额度。创建正式账号需有权限的人确认。实际业务请参考[项目群实操](docs/team.md)的 live 示例。
 
@@ -33,7 +33,18 @@ python3 -m coforge_evolve demo runs/second --rule mixed
 python3 -m unittest discover -v
 ```
 
-第一条模拟“只有生效前一天才用旧联系人”这个错误规则。12 道合成题各重放 4 次，总分 40/48。按格子拆开看，改变生效日与生效当天两组全对，拉开日期间隔后只有 8/16，整对答对 0/8。程序只生成下一批复核题。第二条模拟同一道题有成有败的情形，生成两份可供审查的实验材料。**两次演示均未调用大模型、训练或派发真实任务。**
+第一条模拟“只有生效前一天才用旧联系人”这个错误规则。12 道合成题各重放 4 次，总分 40/48。改变生效日与生效当天两组全对，拉开日期间隔后只有 8/16，两对题都至少有一题从未答对。程序只生成复核题。第二条模拟同一道题有成有败的情形，生成两份可供审查的实验材料。**演示均未调用大模型、训练或派发真实任务。**
+
+### 总分涨了，还要补哪类题？
+
+接着上面的第一轮运行一次[跨轮诊断与数据配比实验](docs/rebalance.md)。
+
+```bash
+python3 -m coforge_evolve demo runs/third --rule tradeoff \
+  --parent runs/first/next --strategy rebalance
+```
+
+模拟总分从 40/48 升至 42/48，但“生效当天”这格从 16/16 退到 14/16。两个题族都退步了。程序建议优先检查这格，并给出两份各 12 题的训练候选包，其中 10 题完全相同。可以在独立评测中检验替换那一对题是否有用。
 
 | 去哪里看 | 里面有什么 |
 |---|---|
@@ -41,6 +52,8 @@ python3 -m unittest discover -v
 | `runs/first/project.json` | 目标、试跑预算、已知捷径检查和批次摘要 |
 | `runs/first/next/diagnosis.json` | 分格成绩、无效记录、下一步决定 |
 | `runs/second/next/a` 与 `b` | 等题数的独立样本与配对样本，模拟数据禁止用于真实训练入口 |
+| `runs/third/next/diagnosis.json` | 各格的变化、最弱格、优先验证的格子及两组的题族数量 |
+| `runs/third/next/control/trial.json` | 受控的开发记录，含父记录摘要、逐题通过次数和下一轮方案，勿贴入群聊 |
 | `public/<任务>/` | 单题公开指令与输入，运行时只给当前题 |
 | `control/` | 受控题包、参考答案、评分脚本和调度模板，禁止整目录挂载给被测模型 |
 
@@ -66,7 +79,7 @@ flowchart TD
     D --> G["Generator 构造对照"]
     G --> V{"Verifier 独立验题"}
     V -->|退回| G
-    V -->|核准| R["Runner 选择一个执行后端"]
+    V -->|核准| R["Runner 核对计划，默认由 Master 提交"]
     R --> N["LRM Eval 与 Pi"]
     R --> P["Polar 与 Pi"]
     N --> Q{"核对评分并按题族诊断"}

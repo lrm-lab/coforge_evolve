@@ -3,6 +3,7 @@ import re
 
 from . import board, comms
 from .domains import digest, require
+from .feedback import is_simulation
 from .pack import read
 from .workflow import load_plan
 
@@ -69,7 +70,8 @@ def handoff(master, diagnosis, ref):
             "expected a reserved job and public report ID")
     board.public(ref, 80)
     report = read(diagnosis)
-    require(report["training_authorized"] is False and report["run_id"] == s["ticket"]
+    require(not is_simulation(report) and report["training_authorized"] is False
+            and report["run_id"] == s["ticket"]
             and report["plan_digest"] == job["plan_digest"] and report["planned"] == job["sessions"]
             and (report.get("source") == job["backend"] or
                  (report.get("source") is None and report["decision"] == "REPAIR_EVIDENCE")),

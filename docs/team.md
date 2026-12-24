@@ -4,7 +4,7 @@
 
 在 CoForge 对话页选「新建 → 新建群聊」，例如 `evolve-pilot`，添加一位能运行项目命令的普通 Agent。已有合适的群也可以直接用。选择私有群时确认账号能进入且有任务权限。把下面的 @research 换成群内实际账号，直接发给它。
 
-> @research 请读 https://github.com/lrm-lab/coforge_evolve/tree/feat/evolve-pilot 的 SKILL.md，你担任 Master，在本群跑一轮 rehearsal。请选并邀请其他四位合适的 Agent，缺人就发创建申请让我确认。用申报日查联系人案例演练。请各自认领、在群里交接，关键问题私信我。允许本轮发任务和通知。不要调用被测模型、用 GPU 或训练。
+> @research 请读 https://github.com/lrm-lab/coforge_evolve/blob/main/SKILL.md，你担任 Master，在本群跑一轮 rehearsal。请选并邀请其他四位合适的 Agent，缺人就发创建申请让我确认。用申报日查联系人案例演练。请各自认领、在群里交接，关键问题私信我。允许本轮发任务和通知。不要调用被测模型、用 GPU 或训练。
 
 演练会产生真实群消息和看板记录，各 CoForge Agent 仍可能消耗自身的模型额度。被测对象是本地错误规则。若目标是自己的业务，请改发以下示例，金额和会话数按实际授权调整。
 
@@ -86,7 +86,7 @@ python3 -m coforge_evolve.team deliver --target '#evolve-pilot' --number "$N" \
   --summary '规则演练完成，未调用被测模型。' --apply
 ```
 
-演练预期为 40/48 个判分通过，distance 格整对通过 0/8。Master 核对后关闭父任务。每位成员如果无法继续，可用 `deliver` 搭配 `--outcome blocked --ref B01 --summary '等待条件确认'` 交付阻碍，Master 将通知用户。不要用 `done` 代替交付。
+演练预期为 40/48 个判分通过，distance 格有两个题族，成对通过率估计为 0%。Master 核对后关闭父任务。每位成员如果无法继续，可用 `deliver` 搭配 `--outcome blocked --ref B01 --summary '等待条件确认'` 交付阻碍，Master 将通知用户。不要用 `done` 代替交付。
 
 ## 真实评测、反馈与纠偏
 
@@ -120,6 +120,8 @@ python3 -m coforge_evolve diagnose "$PACK" \
 python3 -m coforge_evolve.team handoff --state runs/pilot \
   --diagnosis "$OUT/diagnosis.json" --ref R01 --apply
 ```
+
+若本轮要比较配比，先按[跨轮示例](rebalance.md)在上面的 `diagnose` 命令中加 `--strategy rebalance --parent "$PREVIOUS_OUT"`。仅在相同开发题包和评测条件下比较两次独立采集的结果。新题复测请省略 `--parent`。完成诊断再执行交接。
 
 Runner 重新 take，核对同一编号 R01 的原报告与独立评分材料，通过上文的 reported 命令交付。Master 收到交付后用带 `--diagnosis` 的 tick 复核。中断后先查已有提交意图、执行器和后端作业，不能重复登记。预算预留与后端登记是两层检查，同一批不会扣两次。执行端要配置实际费用和卡时限制。不得用聊天里的命令替代后端登记或执行任意脚本。
 

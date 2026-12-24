@@ -8,7 +8,7 @@ from coforge_evolve.workflow import diagnose
 
 
 def report(seed=1, *, families=6, fails=2, mixed=False, source="polar", policy="test-route"):
-    spec = dict(run_id="test", plan_digest=digest([seed, families]))
+    spec = dict(run_id="test", goal="查历史", domain="temporal", plan_digest=digest([seed, families]))
     plan, rows = [], []
     for f in range(families):
         for i in range(2):

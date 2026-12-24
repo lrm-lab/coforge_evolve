@@ -45,7 +45,7 @@ python3 -m coforge_evolve init runs/memory --run-id memory \
   --goal '偏好没有变化时应 NOOP' --cases examples/memory.json
 ```
 
-自定义配对题支持筛查和诊断。自动产出新一轮数据目前仅覆盖 temporal。扩展时在 `domains.py` 实现独立标签计算和对照生成，在 `workflow.py` 增加领域路由和复测策略。对报销、预约这类有副作用的动作，应替换评分器并接入可重置服务。成功要核对后台记录、对象、金额、回执与额外写入，不能仅比对回答文本。
+自定义配对题支持筛查、诊断和从独立训练池中配题。自动合成新题目前仅覆盖 temporal。可在题对的两行提供相同的 `tags` 对象，详见[跨轮诊断与数据配比](rebalance.md)。对报销、预约这类有副作用的动作，应替换评分器并接入可重置服务。成功要核对后台记录、对象、金额、回执与额外写入，不能仅比对回答文本。
 
 ### 数据与权限
 
@@ -110,7 +110,7 @@ python3 -m coforge_evolve diagnose runs/pilot --polar-batch trial01 \
 
 ## 4. 怎样从低分走到下一轮
 
-查看 `diagnosis.json`，先处理无效记录，再按整对通过率定位最弱条件。同一题重复次数按稳定会话 ID 排序对齐，配对数是描述性指标，不等于有共同随机种子的因果对照。每个格子还需根据业务频率、失误代价和复现程度人工排序。
+查看 `diagnosis.json`，先处理无效记录，再按题族等权的 `pair_rate` 定位最弱条件。独立采样下，一对题的估计值为两题各自通过率的乘积，不依赖会话编号。每个格子还需根据业务频率、失误代价和复现程度人工排序。
 
 | 决定 | 处理 |
 |---|---|
@@ -118,9 +118,9 @@ python3 -m coforge_evolve diagnose runs/pilot --polar-batch trial01 \
 | CHECK_SATURATION | 全部通过。补无关扰动与捷径测试，通过后转回归或换格 |
 | COLLECT_MORE_FAMILIES | 失败局限于一个题族。用新来源复现 |
 | REVIEW_SOLVABILITY | 最弱格没有同题内奖励差异，先检查可解性、评分、难度和教师示范 |
-| REVIEW_TRAINING_HYPOTHESIS | 至少两个题族出现失败且最弱格有混合成败。提交人工审核，不能自动认定根因 |
+| REVIEW_TRAINING_HYPOTHESIS | 目标格至少两个题族出现失败且有同题混合成败。提交人工审核，不能自动认定根因 |
 
-在时点插件中，证据不足或奖励无差异时只生成 probe。满足假设条件时生成两个独立数据包，A 为独立事件，B 为成对改变关键事实的新事件，均与筛查题族分开。两边题量相同但独立事件数不同，比较的是整套采样策略。两包都需复核实际 Token、难度、可解性、数据泄漏与异常行为。
+默认 `paired` 策略下，时点插件在证据不足或奖励无差异时只生成 probe。满足假设条件时生成两个独立数据包，A 为独立事件，B 为成对改变关键事实的新事件，均与筛查题族分开。两边题量相同但独立事件数不同，比较的是整套采样策略。另一种 [`rebalance` 策略](rebalance.md)固定两组题对总量，只改变部分整对题的分配。两包都需复核实际 Token、难度、可解性、数据泄漏与异常行为。
 
 ## 5. 训练和真实交付
 
@@ -136,7 +136,19 @@ python3 -m coforge_evolve train runs/review --arm b --framework "$LRM" \
   --model "$TRAIN_MODEL" --sandbox docker --steps 1 --output runs/b-smoke
 ```
 
-4. 训练执行机的独立登记回执是 JSON 对象，包含 server、vllm、model、split、digest、tasks、sandbox、steps。它必须与计划输出的 binding 完全一致。部署侧需核实真实挂载和服务版本，不要把计划本身当成登记证据。检查凭据、显存、采样证据和预算后，在原命令追加 `--execute --registration /trusted/b-registration.json --approved-digest "$APPROVED_B_DIGEST"`。执行会占用 GPU。训练入口仅发起外部进程，不替代集群配额与身份权限系统。
+4. 由执行端根据真实部署独立出具 JSON 登记回执。顶层字段与预览的 `binding` 逐项匹配，另加一个 `runtime` 对象。它必须包含以下四项，值均为 64 位小写十六进制 SHA-256。预览输出不能充当部署证明。
+
+   | runtime 字段 | 执行端核实的对象 |
+   |---|---|
+   | `base_weights_sha256` | 实际加载的初始权重 |
+   | `framework_sha256` | 固定的训练框架制品 |
+   | `trl_sha256` | 实际使用的 TRL 制品 |
+   | `sampling_sha256` | 实际生效的采样配置 |
+
+   `binding` 包含 server、vllm、model、split、digest、tasks、sandbox、steps、trial_digest、arm、framework、trl、code_digest 和 argv_digest。程序会核对两组题包、本地脚本、配方与参数。缺少本地入口文件时可预览，但 `code_digest` 为空，不能执行。程序无法远程检查实际载入的权重，仍需可信执行端核实挂载、版本、预算和登记来源。
+
+   在原命令追加 `--execute --registration /trusted/b-registration.json --approved-digest "$APPROVED_B_DIGEST"` 才会提交训练。两组使用同一个提案目录和一致的运行路径。首次执行写入 `train-contract.json`，另一组的底座、配置、采样或步数不一致时会被拒绝。两组各自核准数据摘要并选用独立的新输出目录。旧提案按[迁移步骤](rebalance.md#评测可比性与旧包迁移)重新诊断。
+
 5. 一步只验证参数更新和下一次采样实际使用新权重。正式实验从相同 M0 分别启动 A、B，配平训练 Token、采样上限与模型选择方法，关闭跨题记忆。固定 TRL 示例内部使用种子 0，多种子正式复验需要支持显式种子的独立训练实现。任何模拟结果都不能填入盲测。
 6. 封存候选，交[独立评测端](compare.md)做目标迁移、回归和严重事件检查。B 对 M0 回答模型有没有变强，B 对 A 回答定向合成是否有额外收益。模型版本回退、上线和经验晋级由负责人决定。
 

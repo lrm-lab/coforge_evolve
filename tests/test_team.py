@@ -141,6 +141,51 @@ class Project(unittest.TestCase):
         self.assertEqual(self.s["reserved"], 48)
         self.assertEqual(len(self.api.tasks), 5)
 
+    def test_regressed_cell_can_be_reviewed_without_being_weakest(self):
+        # Two separately approved batches, on the same development set. No GPU.
+        self.start("live", 96)
+        parent = None
+        for i, rule in enumerate(("previous", "tradeoff")):
+            self.until_runner()
+            self.take()
+            dest = self.pack / "report"
+            rows = [dict(r, source="polar", policy=f"fixture-{i}", version="v1",
+                         session_id=f"{i}-" + r["session_id"])
+                    for r in workflow.mock_rows(self.pack, rule)]
+            report = workflow.propose(self.pack, rows, dest, strategy="rebalance",
+                                      parent=parent)
+            self.assertEqual(report["passed"], [40, 42][i])
+            path = dest / "diagnosis.json"
+            self.deliver("reported", pack=self.pack, diagnosis=path)
+            self.step(diagnosis=path)
+            parent = dest
+        self.assertEqual(self.s["phase"], "review_training")
+        decision = self.s["decision"]
+        self.assertEqual((decision["weakest"], decision["target"]), ("distance", "boundary"))
+        self.assertEqual(decision["strategy"], "rebalance_ab")
+        self.assertEqual(self.s["reserved"], 96)
+        self.assertFalse(self.s["training_authorized"])
+        self.assertEqual(self.api.messages[-1][0], "@james~human")
+
+    def test_disguised_simulation_rejected_at_master_handoff(self):
+        self.start("live", 48, gpu="Master")
+        self.until_runner()
+        brief = self.take()
+        with redirect_stdout(io.StringIO()):
+            team.main(["prepare", "--target", "#lab", "--number", str(self.s["current"]),
+                       "--pack", str(self.pack), "--ref", "P1", "--apply"])
+        self.step()
+        with self.j.locked():
+            team.reserve(Master(self.j), self.pack, "polar", brief["plan_digest"])
+        dest = self.path / "backend"
+        report = workflow.propose(self.pack, workflow.mock_rows(self.pack, "mixed"), dest)
+        path = dest / "diagnosis.json"
+        write(path, dict(report, source="polar"))
+        with self.assertRaisesRegex(ValueError, "unexpected report"):
+            self.step("handoff", diagnosis=path, ref="E-12")
+        self.assertEqual(self.s["phase"], "execution")
+        self.assertNotIn("gpu_report", self.s)
+
     def test_five_account_rehearsal(self):
         self.start()
         self.assertEqual(len(self.api.tasks), 2)

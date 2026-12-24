@@ -6,6 +6,7 @@ from pathlib import Path
 from . import board, bootstrap, comms
 from .domains import digest, require
 from .execution import verify_pack, request_gpu, reserve
+from .feedback import is_simulation
 from .orchestrator import Master
 from .pack import read
 from .state import Journal
@@ -60,7 +61,7 @@ def deliver(target, n, outcome, ref, summary, *, pack=None, diagnosis=None):
                 and report["planned"] == brief["sessions"] and report["training_authorized"] is False,
                 "unexpected report")
         if report["decision"] != "REPAIR_EVIDENCE":
-            require((report["source"] == "simulation") == (brief["mode"] == "rehearsal"),
+            require(is_simulation(report) == (brief["mode"] == "rehearsal"),
                     "simulation/live evidence mismatch")
         receipt["report_digest"] = digest(report)
         if brief["gpu_owner"] == "Master" and brief["mode"] == "live":

@@ -184,8 +184,8 @@ class Master:
             s["phase"] = "stopped"
             self._gate()
             self.j.queue("close")
-            self._message(f"本轮结束。{reason}。{decision['target']} 格整对通过 "
-                          f"{decision['both_pass']}/{decision['paired_attempts']}。{plan} 未启动训练。")
+            self._message(f"本轮结束。{reason}。{decision['target']} 格共 {decision['families']} 个题族，"
+                          f"成对通过率估计为 {decision['pair_rate']:.1%}。{plan} 未启动训练。")
         else:
             self._hold(decision["action"], f"{reason}。已暂停，等待复核。", plan)
 

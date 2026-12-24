@@ -4,13 +4,15 @@ import argparse
 import hashlib
 import json
 import math
-import os
 from pathlib import Path, PurePosixPath
 import re
 import sys
-import tempfile
 import time
 from urllib import parse, request
+
+from .domains import digest
+from .evidence import receipt_protocol
+from .pack import persist_once
 
 
 def _check(ok, message):
@@ -77,22 +79,6 @@ def _encode(data):
     return json.dumps(data, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
 
 
-def _persist(path, data):
-    """Create atomically without overwriting a concurrent runner's record."""
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        name = f.name
-        f.write(_encode(data))
-        f.flush()
-        os.fsync(f.fileno())
-    try:
-        os.link(name, path)
-        return True
-    except FileExistsError:
-        return False
-    finally:
-        os.unlink(name)
-
-
 class _NoRedirect(request.HTTPRedirectHandler):
     def redirect_request(self, *args):
         return None
@@ -136,11 +122,23 @@ def _render(args, path):
     return t
 
 
+def _protocol(item):
+    """Compare submitted settings across runs without host paths, model names or credentials."""
+    agent, metadata, evaluator = item["agent"], item["metadata"], item["evaluator"]
+    return dict(
+        task=metadata.get("task_sha256"), phase=metadata.get("phase"), instruction=item.get("instruction"),
+        samples=item["num_samples"], timeout=item.get("timeout_seconds"), harness=agent["harness"],
+        builder=item.get("builder", {}).get("strategy"), workdir=item["runtime"].get("workdir"),
+        evaluator=evaluator["strategy"], refresh_runtime=evaluator["refresh_runtime"],
+        verifier_timeout=evaluator["config"].get("verifier_timeout"),
+        settings=receipt_protocol(item, metadata, agent, agent.get("config") or {}))
+
+
 def _collect(args, folder, item, task_id):
     marker, output = folder / (task_id + ".intent.json"), folder / (task_id + ".result.json")
     intent = dict(task_id=task_id, url=args.url, num_samples=item["num_samples"],
                   sha256=hashlib.sha256(_encode(item)).hexdigest())
-    if args.execute and _persist(marker, intent):
+    if args.execute and persist_once(marker, intent):
         ack = _request(args.url + "/rollout/task/submit", item)
         _check(ack.get("task_id") == task_id, "unexpected submit acknowledgement")
     else:
@@ -159,7 +157,7 @@ def _collect(args, folder, item, task_id):
             state = _request(args.url + "/rollout/task/" + task_id, timeout=min(30, left))
             _check(state.get("task_id") == task_id, "response task id mismatch")
             if state.get("status") in ("completed", "failed"):
-                _persist(output, dict(gate="UNVERIFIED", task=state))
+                persist_once(output, dict(gate="UNVERIFIED", task=state))
                 break
             _check(state.get("status") == "running", "unknown task state")
             time.sleep(min(2, left))
@@ -211,16 +209,19 @@ def main(argv=None):
             # Reserve the selected backend once. Replays may only reuse that batch.
             lock = control / "screen.intent.json"
             reservation = dict(backend="polar", batch=args.run_id, digest=spec["plan_digest"])
-            _persist(lock, reservation)
+            persist_once(lock, reservation)
             _check(json.loads(lock.read_text()) == reservation, "this project already reserved a batch")
         folder = control / "polar" / args.run_id
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         batch = dict(url=args.url, keys=[p.stem for p in paths], sessions=count)
         index = folder / "batch.json"
         if args.execute:
-            _persist(index, batch)
-        _check(json.loads(index.read_text(encoding="utf-8")) == batch,
-               "use the original URL and task selection for this run")
+            batch["rendered_sha256"] = digest([_protocol(item) for item in items])
+            persist_once(index, batch)
+        saved = json.loads(index.read_text(encoding="utf-8"))
+        if args.poll_only:  # Polling does not render requests, including for pre-fingerprint batches.
+            saved.pop("rendered_sha256", None)
+        _check(saved == batch, "use the original URL, task selection and runtime for this run")
         for path, item in zip(paths, items):
             task_id = args.run_id + "-" + path.stem
             print(task_id, _collect(args, folder, item, task_id), flush=True)
