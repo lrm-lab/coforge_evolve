@@ -7,8 +7,9 @@ import sys
 
 from .domains import require, slug
 from .evidence import polar_rows
+from .feedback import load_trial
 from .lrm import episodes, screen_command, training_command
-from .pack import read, tree_hash
+from .pack import persist_once, read, tree_hash
 from .workflow import initialize, load_plan, mock_rows, propose
 
 
@@ -35,7 +36,8 @@ def dispatch(a):
         return 0
     if a.action == "demo":
         initialize(a.run, "demo", "按申报日选择当时生效的联系人", domain="temporal")
-        report = propose(a.run, mock_rows(a.run, a.rule), a.run / "next")
+        report = propose(a.run, mock_rows(a.run, a.rule), a.run / "next",
+                         pairs=a.pairs, strategy=a.strategy, parent=a.parent, replace=a.replace_pairs)
         show(report)
         return 0
     if a.action == "diagnose":
@@ -44,7 +46,8 @@ def dispatch(a):
         else:
             require(a.receipts, "Polar requires independent --receipts")
             rows = polar_rows(a.run, a.polar_batch, a.receipts)
-        report = propose(a.run, rows, a.out, pairs=a.pairs)
+        report = propose(a.run, rows, a.out, pairs=a.pairs, strategy=a.strategy,
+                         parent=a.parent, replace=a.replace_pairs, pool=a.train_pool)
         show(report)
         return int(report["decision"] == "REPAIR_EVIDENCE")
     if a.action == "lrm":
@@ -60,7 +63,9 @@ def dispatch(a):
         report = read(a.proposal / "diagnosis.json")
         require(report.get("source") in {"lrm_eval", "polar"} and
                 report.get("decision") == "REVIEW_TRAINING_HYPOTHESIS" and
-                report.get("proposal") == "equal_size_ab", "requires a reviewed live A/B proposal")
+                report.get("proposal") in {"equal_size_ab", "rebalance_ab"},
+                "requires a reviewed live A/B proposal")
+        load_trial(a.proposal, report)
         pack = a.proposal / a.arm / "control/harbor"
         split = str((pack / "train").resolve())
         data_hash = tree_hash(pack)
@@ -68,6 +73,7 @@ def dispatch(a):
         cmd = training_command(a.framework, a.trl, a.server, a.vllm, a.model,
                                split, a.output, a.steps, slug(a.sandbox), report["tasks_per_pack"])
         binding = {"server": a.server, "model": a.model, "vllm": a.vllm, "split": split,
+                   "trial_digest": report["trial_digest"], "arm": a.arm,
                    "digest": data_hash, "tasks": report["tasks_per_pack"], "sandbox": a.sandbox,
                    "steps": a.steps}
         if a.execute:
@@ -75,6 +81,11 @@ def dispatch(a):
                     "a matching deployment-side --registration receipt is required")
             require(a.approved_digest == data_hash, "review and provide --approved-digest for this arm")
             require(not a.output.exists(), "choose a new checkpoint output directory")
+            # One immutable contract even if the two arms launch concurrently.
+            contract = {k: binding[k] for k in ("trial_digest", "model", "tasks", "sandbox", "steps")}
+            lock = a.proposal / "train-contract.json"
+            persist_once(lock, contract)
+            require(read(lock) == contract, "training settings differ between A and B")
         marker = a.proposal / f"train-{a.arm}.intent.json"
         return launch(cmd, a.execute, marker, {"binding": binding})
 
@@ -90,7 +101,8 @@ def main(argv=None):
     parsers = commands.choices
     for name in ("init", "diagnose", "demo", "lrm"):
         parsers[name].add_argument("run", type=Path)
-    parsers["demo"].add_argument("--rule", choices=["previous", "latest", "fixed", "reference", "mixed"], default="previous")
+    parsers["demo"].add_argument("--rule", choices=["previous", "latest", "fixed", "reference",
+                                                   "mixed", "tradeoff"], default="previous")
     p = parsers["init"]
     p.add_argument("--goal", required=True)
     p.add_argument("--run-id", required=True)
@@ -105,7 +117,13 @@ def main(argv=None):
     group.add_argument("--polar-batch")
     p.add_argument("--receipts", type=Path)
     p.add_argument("--out", type=Path, required=True)
-    p.add_argument("--pairs", type=int, default=6)
+    p.add_argument("--train-pool", type=Path, help="separate JSON training families for rebalancing")
+    for name in ("diagnose", "demo"):
+        p = parsers[name]
+        p.add_argument("--pairs", type=int, default=6, help="pair budget per arm")
+        p.add_argument("--strategy", choices=["paired", "rebalance"], default="paired")
+        p.add_argument("--replace-pairs", type=int, help="cap on whole-pair replacements in B")
+        p.add_argument("--parent", type=Path, help="previous development proposal directory")
     for name in ("lrm", "train"):
         p = parsers[name]
         p.add_argument("--framework", type=Path, required=True)

@@ -1,7 +1,7 @@
 """Domain contract and a reproducible, synthetic historical-record exercise."""
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 import hashlib
 import json
@@ -32,6 +32,7 @@ class Case:
     instruction: str
     inputs: dict
     expected: dict
+    tags: dict[str, str] = field(default_factory=dict)
 
     @property
     def task(self):
@@ -50,6 +51,10 @@ def validate(cases):
         for key in c.inputs:
             slug(key)
         require(isinstance(c.expected, dict) and c.expected, "expected a JSON object")
+        require(isinstance(c.tags, dict) and len(c.tags) <= 32, "expected up to 32 family tags")
+        for axis, value in c.tags.items():
+            slug(axis)
+            slug(value)
         digest(c.expected)
         families[c.family].append(c)
     require(len({c.task for c in cases}) == len(cases), "duplicate public task")
@@ -57,6 +62,7 @@ def validate(cases):
         require(len(group) == 2, "each family needs one complete contrast pair")
         a, b = group
         require(a.cell == b.cell and a.instruction == b.instruction, "unmatched pair")
+        require(a.tags == b.tags, "pair must share the same tags")
         require(digest(a.expected) != digest(b.expected), "pair has no answer change")
     return cases
 
@@ -134,7 +140,11 @@ def temporal(seed=42, *, pairs=6, target=None, paired=True):
             expected = {"contact": directory[new]["contact"],
                         "evidence": sorted([records[new]["id"], directory[new]["id"]])}
             require(solve(inputs) == expected, "independent reference disagrees")
-            case = Case(family, cell, INSTRUCTION, inputs, expected)
+            case = Case(family, cell, INSTRUCTION, inputs, expected, {
+                "assignment-order": "old-first" if order.index(0) < order.index(1) else "new-first",
+                "directory-order": "old-first" if visible.index(directory[0]) < visible.index(directory[1])
+                else "new-first",
+            })
             result.append(case)
             if new == index % 2:
                 controls.append(case)

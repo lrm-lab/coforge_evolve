@@ -1,10 +1,11 @@
 """Materialize a versioned experiment without provisioning infrastructure."""
 import hashlib
 import json
+import os
 import shutil
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from .domains import digest, require, slug
 from .grade import score
@@ -18,6 +19,23 @@ def write(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     data = json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, indent=2)
     path.write_text(data + "\n", encoding="utf-8")
+
+
+def persist_once(path, data):
+    """Create atomically without overwriting a concurrent runner's record."""
+    payload = json.dumps(data, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
+    f = NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.link(f.name, path)
+        return True
+    except FileExistsError:
+        return False
+    finally:
+        os.unlink(f.name)
 
 
 @contextmanager
@@ -126,6 +144,7 @@ def export(root, cases, name, *, attempts=4, screening=True):
         emit_harbor(harbor / "train" / case.task, case, pub, tests)
         checksum = tree_hash(pub)
         plan.append({"task": case.task, "family": case.family, "cell": case.cell,
+                     "tags": case.tags,
                      "key_sha256": file_hash(tests / "key.json"), "task_sha256": checksum,
                      "repeats": attempts})
         if screening:
