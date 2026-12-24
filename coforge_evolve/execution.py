@@ -45,6 +45,7 @@ def reserve(master, pack, backend, approved_digest):
     """Persist one intent before any external submission, even if the pack is copied."""
     s = master.s
     master.check_identity()
+    master.check_dispatch()
     require(not s["outbox"] and s["phase"] == "execution" and s["gpu_owner"] == "Master"
             and s["mode"] == "live" and backend in ("lrm_eval", "polar"), "no active GPU request")
     require(s["ticket"] not in s["jobs"], "already reserved. Reconcile external jobs, never resubmit")

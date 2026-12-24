@@ -30,7 +30,7 @@ def _selector(target: str, mention: str) -> str:
     return f"agent:{ids[0]}:{name}"
 
 
-def send(target: str, text: str, mention: str | None = None) -> None:
+def send(target: str, text: str, mention: str | None = None) -> str:
     """Post a summary once. A send receipt does not certify that an Agent ran."""
     if not isinstance(text, str) or not text.strip() or "\0" in text:
         raise ValueError("expected a nonempty text summary without NUL")
@@ -68,3 +68,4 @@ def send(target: str, text: str, mention: str | None = None) -> None:
             or not receipt["messageId"].strip() or receipt.get("receiptComplete") is False
             or receipt.get("pendingMentionActions") or receipt.get("unresolvedMentionHandles")):
         raise RuntimeError("incomplete CoForge receipt. Reconcile the message and mention before continuing.")
+    return receipt["messageId"]

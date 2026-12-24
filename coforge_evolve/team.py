@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-from . import board, bootstrap, comms
+from . import board, bootstrap, comms, launch
 from .domains import digest, require
 from .execution import verify_pack, request_gpu, reserve
 from .feedback import is_simulation
@@ -86,7 +86,7 @@ def deliver(target, n, outcome, ref, summary, *, pack=None, diagnosis=None):
 
 def view(s):
     require(s, "no team state")
-    keys = ("target", "goal", "phase", "mode", "gpu_owner", "ticket", "parent", "current", "role", "round",
+    keys = ("target", "dispatch", "goal", "phase", "mode", "gpu_owner", "ticket", "parent", "current", "role", "round",
             "budget", "reserved", "decision", "awaiting_report", "training_authorized")
     return {**{k: s[k] for k in keys if k in s},
             "pending": [{k: op[k] for k in ("id", "op", "issued")} for op in s["outbox"]]}
@@ -105,13 +105,30 @@ def dispatch(a):
         return deliver(a.target, a.number, a.outcome, a.ref, a.summary,
                        pack=a.pack, diagnosis=a.diagnosis)
     j = Journal(a.state)
+    if a.action == "launch" and not a.apply:
+        return launch.view(launch.plan(a))
     if a.action == "status":
-        return view(read(j.path))
+        if j.path.exists():
+            return view(read(j.path))
+        return launch.view(read(j.directory / "launch.json"))
     with j.locked():
+        if a.action in ("launch", "advance", "cancel-launch", "recover-launch"):
+            if a.action == "advance" and j.data:
+                # team.json owns the outbox once the first dispatch begins.
+                # Never re-run setup or advance a round on a duplicate wakeup.
+                return view(j.data)
+            setup = launch.Launch(j)
+            if a.action == "cancel-launch":
+                return setup.cancel()
+            if a.action == "recover-launch":
+                return setup.recover(a.operation, a.result, a.receipt)
+            result = setup.begin(a) if a.action == "launch" else setup.advance()
+            return result if result is not None else view(j.data)
         controller = Master(j)
         if a.action == "reserve":
             return reserve(controller, a.pack, a.backend, a.approved_digest)
         if a.action == "start":
+            require(not (a.state / "launch.json").exists(), "use advance for an existing launch")
             owners = read(a.owners)
             if a.assemble:
                 controller.validate_start(a.run_id, a.goal, a.message_id, a.mode, a.rounds, a.budget)
@@ -130,6 +147,37 @@ def dispatch(a):
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     sub = cli.add_subparsers(dest="action", required=True)
+    command = sub.add_parser("launch", help="verify a request and assemble a five-Agent channel")
+    command.add_argument("--state", type=Path, required=True)
+    command.add_argument("--run-id", required=True)
+    command.add_argument("--contact", required=True, help="original human @handle")
+    source = command.add_mutually_exclusive_group(required=True)
+    source.add_argument("--dm-id", help="human request in the original 1:1 conversation")
+    source.add_argument("--message-id", help="human request in the selected existing channel")
+    command.add_argument("--goal", required=True, help="one approved public line, never the DM transcript")
+    command.add_argument("--target", help="default #evolve-<run-id>")
+    command.add_argument("--existing", action="store_true", help="explicitly reuse a named channel")
+    command.add_argument("--code-ref", help="checked-out 40-character Git SHA to share with workers")
+    command.add_argument("--project", help="existing CoForge Project slug, defaults to unfiled")
+    command.add_argument("--no-reminders", action="store_true", help="recheck pending members only on explicit wakeups")
+    command.add_argument("--visibility", choices=("private", "public"), default="private")
+    members = command.add_mutually_exclusive_group()
+    members.add_argument("--owners", type=Path, help="explicit five-role account map")
+    members.add_argument("--candidate", action="append", help="authorized @agent, repeatable")
+    command.add_argument("--mode", choices=("rehearsal", "live"), default="rehearsal")
+    command.add_argument("--rounds", type=int, default=3)
+    command.add_argument("--budget", type=int, default=0)
+    command.add_argument("--gpu-owner", choices=("Master", "Runner"), default="Master")
+    command.add_argument("--dispatch", choices=("assign", "claim"), default="assign")
+    command.add_argument("--apply", action="store_true", help="perform the approved launch, default preview")
+    for name in ("advance", "cancel-launch", "recover-launch"):
+        command = sub.add_parser(name)
+        command.add_argument("--state", type=Path, required=True)
+        command.add_argument("--apply", action="store_true", required=True)
+        if name == "recover-launch":
+            command.add_argument("--operation", required=True)
+            command.add_argument("--result", choices=("absent", "delivered"), required=True)
+            command.add_argument("--receipt", help="verified original channel, message or card ID")
     for name in ("start", "tick", "pause", "resume", "redirect", "retry", "budget", "recover",
                  "status", "reserve", "handoff", "take", "prepare", "preflight", "rehearse", "deliver"):
         p = sub.add_parser(name)
@@ -161,6 +209,8 @@ def main(argv=None):
             p.add_argument("--diagnosis", type=Path, required=name == "handoff")
         if name == "recover":
             p.add_argument("--op-id", type=int, required=True)
+            p.add_argument("--use-claim", action="store_true",
+                           help="switch a confirmed absent child assignment to explicit worker claim")
             p.add_argument("--result", choices=("absent", "delivered"), required=True)
         if name == "reserve":
             p.add_argument("--backend", required=True, choices=("lrm_eval", "polar"))

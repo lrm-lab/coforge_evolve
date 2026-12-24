@@ -186,3 +186,75 @@ class TeamTests(unittest.TestCase):
             with patch.dict(role, replacement), self.assertRaises(RuntimeError):
                 self.bootstrap(apply=True, add_existing=True)
         self.assertFalse(self.writes)
+
+    def test_recovery_needs_independent_non_delivery_and_preserves_history(self):
+        self.roster["agents"].pop()
+        self.inventory["agents"].pop()
+        self.timeout = True
+        with self.assertRaises(RuntimeError):
+            self.bootstrap(apply=True)
+        self.assertEqual(team.reconcile(self.state, "Runner", "propose")["state"], "reconcile")
+        self.assertEqual(self.bootstrap(apply=True)["roles"]["Runner"]["state"], "reconcile")
+        with patch.dict(self.roster, channelId="other"), self.assertRaises(RuntimeError):
+            team.reconcile(self.state, "Runner", "propose", absent=True)
+        self.assertEqual(team.reconcile(self.state, "Runner", "propose", absent=True)["state"],
+                         "retry")
+        self.assertEqual(len(list(self.state.glob("Runner-propose-absent-*.jsonl"))), 1)
+        self.assertEqual(self.writes, ["gpu-run"])
+        self.timeout = False
+        self.bootstrap(apply=True)
+        self.assertEqual(team.reconcile(self.state, "Runner", "propose", absent=True)["state"],
+                         "await_human")
+        self.bootstrap(apply=True)
+        self.assertEqual(self.writes, ["gpu-run", "gpu-run"])
+        self.inventory["agents"].append({"name": "gpu-run"})
+        self.assertEqual(team.reconcile(self.state, "Runner", "propose", absent=True)["state"],
+                         "invite")
+
+    def test_invite_timeout_but_member_joined_is_never_retried(self):
+        member = self.roster["agents"].pop()
+
+        def lose(*args):
+            self.roster["agents"].append(member)
+            raise RuntimeError("timeout")
+
+        with patch.object(team, "_invite", side_effect=lose) as invite:
+            with self.assertRaises(RuntimeError):
+                self.bootstrap(apply=True, add_existing=True)
+            self.assertEqual(team.reconcile(self.state, "Runner", "invite", absent=True)["state"],
+                             "member")
+            self.assertTrue(self.bootstrap(apply=True, add_existing=True)["ready"])
+            invite.assert_called_once()
+
+    def test_reconcile_invite_only_when_original_target_is_confirmed(self):
+        ids = {role: "id-" + name[1:] for role, name in self.owners.items()}
+        self.roster["agents"].pop()
+        runner = self.inventory["agents"][-1]
+        runner["id"] = ids["Runner"]
+        with patch.object(team, "_invite", side_effect=RuntimeError("timeout")):
+            with self.assertRaises(RuntimeError):
+                self.bootstrap(apply=True, add_existing=True, expected_ids=ids)
+        with patch.dict(runner, id="replacement"), self.assertRaisesRegex(RuntimeError, "identity"):
+            team.reconcile(self.state, "Runner", "invite", absent=True)
+        self.assertEqual(team.reconcile(self.state, "Runner", "invite", absent=True)["state"],
+                         "retry")
+        self.assertFalse(self.writes)
+
+    def test_selected_ids_checked_before_and_after_invitation(self):
+        self.roster["agents"].pop()
+        ids = {role: "id-" + name[1:] for role, name in self.owners.items()}
+        self.inventory["agents"][-1]["id"] = "replacement"
+        with self.assertRaisesRegex(RuntimeError, "identity"):
+            self.bootstrap(apply=True, add_existing=True, expected_ids=ids)
+        self.assertFalse(self.writes)
+        self.inventory["agents"][-1]["id"] = ids["Runner"]
+        with self.assertRaisesRegex(RuntimeError, "identity"):
+            self.bootstrap(apply=True, add_existing=True, expected_ids=ids)
+        self.assertEqual(self.writes, ["invite"])
+
+    def test_fresh_scope_required_before_inviting_newly_visible_agent(self):
+        ids = {role: "id-" + name[1:] for role, name in self.owners.items() if role != "Runner"}
+        self.roster["agents"].pop()
+        with self.assertRaisesRegex(RuntimeError, "roster changed"):
+            self.bootstrap(apply=True, add_existing=True, expected_ids=ids)
+        self.assertFalse(self.writes)

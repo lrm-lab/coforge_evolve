@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
+from uuid import uuid4
 
 from .coforge import _CHANNEL, _HANDLE, _ROLES, _validate_owners
 
@@ -91,6 +92,34 @@ def workspace_info() -> dict:
     return result
 
 
+def person_id(handle: str, kind: str, row: dict) -> str:
+    """The HTTP inventory can omit IDs. Resolve only the selected people."""
+    if (kind not in ("human", "agent") or not _HANDLE.fullmatch(handle)
+            or row.get("name") != handle[1:]):
+        raise ValueError("expected a matching Workspace handle")
+    if "id" not in row:
+        result = _read("user", "info", handle)
+        row = result.get("user")
+        if (result.get("ok") is not True or not isinstance(row, dict)
+                or row.get("name") != handle[1:] or row.get("kind") != kind):
+            raise RuntimeError("user info did not confirm the requested identity")
+    uid = row.get("id")
+    if not isinstance(uid, str) or not uid.strip():
+        raise RuntimeError("missing Workspace identity ID")
+    return uid
+
+
+def invitation_name(handle: str) -> None:
+    if not re.fullmatch(r"@[a-z0-9][a-z0-9_-]{0,31}", handle):
+        raise ValueError("channel add-member requires a handle of at most 32 characters")
+
+
+def creation_name(handle: str) -> None:
+    invitation_name(handle)
+    if not re.fullmatch(r"@[a-z0-9]+(?:-[a-z0-9]+)*", handle):
+        raise ValueError(f"invalid name for an agent:create card: {handle}")
+
+
 def _team(target: str, owners: dict) -> tuple[dict, dict]:
     _validate_owners(owners)
     if not isinstance(target, str) or not _CHANNEL.fullmatch(target):
@@ -156,8 +185,79 @@ def _invite(target: str, name: str) -> None:
         raise RuntimeError("unexpected invitation receipt, check the live roster")
 
 
+def _validate_ids(owners, agents, known, expected_ids):
+    if expected_ids is None:
+        return
+    if (not isinstance(expected_ids, dict) or "Master" not in expected_ids
+            or not all(isinstance(i, str) and i for i in expected_ids.values())
+            or len(set(expected_ids.values())) != len(expected_ids)
+            or set(expected_ids) != {role for role, name in owners.items() if name in known or name in agents}):
+        raise RuntimeError("Workspace roster changed. Recheck the selected identities")
+    for role, uid in expected_ids.items():
+        name = owners[role]
+        if name in agents:
+            current = agents[name]["id"]
+        else:
+            current = person_id(name, "agent", known[name])
+        if current != uid or known.get(name, {}).get("id", uid) != uid:
+            raise RuntimeError("selected Agent identity changed")
+
+
+def reconcile(state: Path, role: str, action: str, *, absent: bool = False) -> dict:
+    """Check one uncertain attempt under the caller's project lock. Never sends.
+
+    Only an operator who independently verified non-delivery may pass absent=True.
+    Keep the old intent for audit before allowing a future bootstrap to retry.
+    """
+    manifest = json.loads((state / "bootstrap.json").read_text(encoding="utf-8"))
+    target, owners = manifest["target"], manifest["owners"]
+    _validate_owners(owners)
+    if role not in owners or role == "Master" or action not in ("invite", "propose"):
+        raise ValueError("expected a worker role and invite or propose")
+    name = owners[role]
+    path = state / f"{role}-{action}.jsonl"
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    if (len(records) not in (1, 2) or records[0].get("pending") != action
+            or records[0].get("handle") != name):
+        raise ValueError("unexpected bootstrap intent. Inspect the original record")
+    roster, agents = _team(target, owners)
+    inventory = workspace_info()
+    if (roster["channelId"] != manifest["channel"]
+            or roster["workspaceId"] != manifest["workspace"]
+            or inventory["workspace"]["id"] != manifest["workspace"]
+            or agents[owners["Master"]]["id"] != manifest["master"]
+            or name in _index(inventory, "humans")):
+        raise RuntimeError("bootstrap scope changed")
+    known = _index(inventory, "agents")
+    pinned = records[0].get("agent_id")
+    if pinned:
+        current = agents[name]["id"] if name in agents else (
+            person_id(name, "agent", known[name]) if name in known else None)
+        if current != pinned:
+            raise RuntimeError("invitation target identity changed")
+    if name in agents:
+        return dict(handle=name, state="member")
+    if action == "propose" and name in known:
+        return dict(handle=name, state="invite")
+    if action == "invite" and name not in known:
+        raise RuntimeError("invitation target no longer visible in the Workspace")
+    if len(records) == 2:
+        if action == "propose" and records[1].get("message_id"):
+            return dict(handle=name, state="await_human", message_id=records[1]["message_id"])
+        return dict(handle=name, state="reconcile")
+    if absent is not True:
+        return dict(handle=name, state="reconcile")
+    path.rename(state / f"{role}-{action}-absent-{uuid4().hex}.jsonl")
+    directory = os.open(state, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+    return dict(handle=name, state="retry")
+
+
 def bootstrap(target: str, owners: dict, state: Path, *, apply: bool = False,
-              add_existing: bool = False) -> dict:
+              add_existing: bool = False, expected_ids: dict | None = None) -> dict:
     """Reconcile against live rosters. A lost receipt never implies a safe retry."""
     if add_existing and not apply:
         raise ValueError("--add-existing requires --apply")
@@ -170,9 +270,12 @@ def bootstrap(target: str, owners: dict, state: Path, *, apply: bool = False,
     if set(owners.values()).intersection(_index(inventory, "humans")):
         raise RuntimeError("a proposed handle also belongs to a human in the Workspace")
     known = _index(inventory, "agents")
-    for name in set(owners.values()) - agents.keys() - known.keys():
-        if not re.fullmatch(r"@[a-z0-9]+(?:-[a-z0-9]+)*", name):
-            raise ValueError(f"invalid name for an agent:create card: {name}")
+    _validate_ids(owners, agents, known, expected_ids)
+    for name in set(owners.values()) - agents.keys():
+        if name in known:
+            invitation_name(name)
+        else:
+            creation_name(name)
 
     manifest = state / "bootstrap.json"
     if apply:
@@ -207,7 +310,10 @@ def bootstrap(target: str, owners: dict, state: Path, *, apply: bool = False,
             entry["state"] = action
             continue
         with path.open("x", encoding="utf-8") as log:
-            _write(log, {"pending": action, "handle": name})
+            intent = {"pending": action, "handle": name}
+            if action == "invite" and expected_ids is not None:
+                intent["agent_id"] = expected_ids[role]
+            _write(log, intent)
             if action == "propose":
                 message = _propose(target, name, role)
                 _write(log, {"message_id": message})
@@ -220,6 +326,7 @@ def bootstrap(target: str, owners: dict, state: Path, *, apply: bool = False,
         updated, members = _team(target, owners)
         if updated["channelId"] != scope["channel"] or updated["workspaceId"] != scope["workspace"]:
             raise RuntimeError("channel changed after invitation")
+        _validate_ids(owners, members, known, expected_ids)
         for row in roles.values():
             live = members.get(row["handle"])
             if live:
