@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=65"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "coforge-evolve"
+version = "0.2.0"
+requires-python = ">=3.11"
+description = "A verifiable post-training workflow for CoForge tasks, Harbor and Polar"
+
+[project.scripts]
+coforge-evolve = "coforge_evolve.__main__:main"
+
+[tool.setuptools]
+packages = ["coforge_evolve"]

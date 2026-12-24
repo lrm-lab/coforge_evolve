@@ -1,0 +1,16 @@
+[
+  {
+    "family": "reminder-1",
+    "cell": "update-or-keep",
+    "instruction": "Read /app/inputs/event.json. Save a JSON object to /app/answer.json with field action (UPDATE or NOOP) and field hour (final 24h integer). Repeating the current preference requires NOOP.",
+    "inputs": {"event": {"stored_hour": 9, "user": "请把每天提醒时间调整到 10 点。"}},
+    "expected": {"action": "UPDATE", "hour": 10}
+  },
+  {
+    "family": "reminder-1",
+    "cell": "update-or-keep",
+    "instruction": "Read /app/inputs/event.json. Save a JSON object to /app/answer.json with field action (UPDATE or NOOP) and field hour (final 24h integer). Repeating the current preference requires NOOP.",
+    "inputs": {"event": {"stored_hour": 10, "user": "请把每天提醒时间调整到 10 点。"}},
+    "expected": {"action": "NOOP", "hour": 10}
+  }
+]
