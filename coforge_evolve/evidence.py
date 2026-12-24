@@ -1,14 +1,41 @@
 """Join Polar session outputs with separately retained verifier receipts."""
 
 import json
-from .domains import require, slug
+import re
+from .domains import digest, require, slug
 from .pack import read
 from .workflow import load_plan
+
+
+def receipt_protocol(*sources):
+    """Fingerprint only observed settings. Absent evidence stays unknown."""
+    def fingerprint(fields, containers):
+        selected = {}
+        for i, source in enumerate(sources):
+            for name in ("", *containers):
+                record = source.get(name) if name else source
+                if isinstance(record, dict):
+                    for key in fields:
+                        if record.get(key) is not None:
+                            selected[f"{i}.{name}.{key}"] = record[key]
+        return digest(selected) if selected else None
+
+    return dict(
+        runtime=fingerprint(("runtime_sha256", "harness_sha256", "framework_sha256",
+                             "backend", "image", "image_digest", "network", "allow_internet",
+                             "sandbox", "api_format"), ("runtime",)),
+        sampling=fingerprint(("sampling_sha256", "temperature", "top_p", "top_k", "min_p",
+                              "max_tokens", "max_new_tokens", "max_completion_tokens",
+                              "frequency_penalty", "presence_penalty", "repetition_penalty",
+                              "stop", "seed"), ("sampling", "sampling_params", "requested_sampling_params")))
 
 
 def polar_rows(root, batch, receipts):
     _, plan = load_plan(root)
     folder = root / "control" / "polar" / slug(batch)
+    index = folder / "batch.json"
+    rendered = read(index).get("rendered_sha256") if index.is_file() else None
+    require(rendered is None or re.fullmatch(r"[a-f0-9]{64}", rendered), "invalid Polar protocol")
     proofs = {}
     for line in receipts.read_text(encoding="utf-8").splitlines():
         proof = json.loads(line)
@@ -43,5 +70,6 @@ def polar_rows(root, batch, receipts):
             )
             yield dict(task=key, session_id=sid, repeat=i, source="polar", harness="pi",
                        version=proof.get("pi_version"), policy=proof.get("policy"),
+                       evaluation_protocol=dict(receipt_protocol(proof), rendered_sha256=rendered),
                        reward=reward, verified=verified)
     require(not proofs, "unmatched receipts")

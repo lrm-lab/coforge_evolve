@@ -4,9 +4,31 @@ from collections import defaultdict
 from pathlib import Path
 import sys
 
-from .domains import require
+from .domains import digest, require
+from .evidence import receipt_protocol
 from .pack import read
 from .workflow import load_plan
+
+
+def _protocol(folder, row, proof):
+    agent = proof.get("agent_info") or {}
+    require(not agent.get("version") or agent["version"] == row.get("harness_version"),
+            "harness version disagrees with receipt")
+    protocol = dict(receipt_protocol(row, proof, agent), runner=row.get("runner"),
+                    agent=agent.get("name"), gateway_sampling=None)
+    if row.get("gateway_status") == "captured":
+        path = (folder / row["gateway_trace"]).resolve()
+        require(path.is_relative_to(folder), "gateway trace outside batch")
+        trace = read(path)
+        turns = trace.get("turns")
+        require(trace.get("trial_id") == row["trial_id"] and trace.get("purpose") == "eval"
+                and trace.get("validated") is True and isinstance(turns, list) and turns
+                and all(isinstance(t, dict) for t in turns), "invalid gateway capture")
+        # Turn counts vary by solution. Compare settings, never messages or sampled responses.
+        settings = {receipt_protocol(turn)["sampling"] for turn in turns}
+        if settings != {None}:
+            protocol["gateway_sampling"] = digest(sorted(settings, key=str))
+    return protocol
 
 
 def episodes(root, path):
@@ -35,6 +57,7 @@ def episodes(root, path):
         rows[task].append(dict(task=task, session_id=row["trial_id"], source="lrm_eval",
                                policy=row["model_route"], checkpoint=row.get("checkpoint"),
                                harness=row["harness"], version=row.get("harness_version"),
+                               evaluation_protocol=_protocol(path.parent, row, proof),
                                reward=reward, verified=valid))
     checkpoints = {json.dumps(row["checkpoint"],sort_keys=True)
                    for group in rows.values() for row in group}

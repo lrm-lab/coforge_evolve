@@ -10,6 +10,8 @@ import sys
 import time
 from urllib import parse, request
 
+from .domains import digest
+from .evidence import receipt_protocol
 from .pack import persist_once
 
 
@@ -120,6 +122,18 @@ def _render(args, path):
     return t
 
 
+def _protocol(item):
+    """Compare submitted settings across runs without host paths, model names or credentials."""
+    agent, metadata, evaluator = item["agent"], item["metadata"], item["evaluator"]
+    return dict(
+        task=metadata.get("task_sha256"), phase=metadata.get("phase"), instruction=item.get("instruction"),
+        samples=item["num_samples"], timeout=item.get("timeout_seconds"), harness=agent["harness"],
+        builder=item.get("builder", {}).get("strategy"), workdir=item["runtime"].get("workdir"),
+        evaluator=evaluator["strategy"], refresh_runtime=evaluator["refresh_runtime"],
+        verifier_timeout=evaluator["config"].get("verifier_timeout"),
+        settings=receipt_protocol(item, metadata, agent, agent.get("config") or {}))
+
+
 def _collect(args, folder, item, task_id):
     marker, output = folder / (task_id + ".intent.json"), folder / (task_id + ".result.json")
     intent = dict(task_id=task_id, url=args.url, num_samples=item["num_samples"],
@@ -202,9 +216,12 @@ def main(argv=None):
         batch = dict(url=args.url, keys=[p.stem for p in paths], sessions=count)
         index = folder / "batch.json"
         if args.execute:
+            batch["rendered_sha256"] = digest([_protocol(item) for item in items])
             persist_once(index, batch)
-        _check(json.loads(index.read_text(encoding="utf-8")) == batch,
-               "use the original URL and task selection for this run")
+        saved = json.loads(index.read_text(encoding="utf-8"))
+        if args.poll_only:  # Polling does not render requests, including for pre-fingerprint batches.
+            saved.pop("rendered_sha256", None)
+        _check(saved == batch, "use the original URL, task selection and runtime for this run")
         for path, item in zip(paths, items):
             task_id = args.run_id + "-" + path.stem
             print(task_id, _collect(args, folder, item, task_id), flush=True)

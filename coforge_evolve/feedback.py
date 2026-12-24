@@ -6,25 +6,40 @@ from .domains import digest, require
 from .pack import read
 
 
+PAIR_METRIC = "independent_product_v1"
+
+
+def is_simulation(report):
+    """A live source label cannot override an explicitly simulated version."""
+    return (report.get("source") == "simulation"
+            or str(report.get("version", "")).strip().casefold() == "simulated")
+
+
 def load_trial(folder, report):
     """Check both directions of the link before using a prior result."""
     trial = read(folder / "control/trial.json")
     summary = {k: v for k, v in report.items() if k != "trial_digest"}
-    require(trial["schema"] == 1 and trial["kind"] == "development"
+    require(trial["schema"] == 2 and trial["kind"] == "development"
             and digest(trial) == report["trial_digest"]
             and digest(summary) == trial["summary_digest"],
             "changed development trial or summary")
+    require(report["pair_metric"] == PAIR_METRIC and
+            all(report[key] == trial[key] for key in ("run_id", "source", "policy", "harness",
+                                                       "version", "plan_digest", "checkpoint_digest",
+                                                       "protocol_digest", "depth"))
+            and report.get("parent_digest") == trial["parent"], "inconsistent development trial")
     return trial
 
 
 def development_trial(spec, plan, report, wins, sessions, parent, protocol):
     # run_id affects deployment paths. The frozen questions, answers, scorer and
     # harness must still match across separately budgeted development batches.
-    cohort = digest([protocol, spec["goal"], spec["domain"], sorted(plan, key=lambda p: p["task"]),
+    cohort = digest([PAIR_METRIC, protocol, report["protocol_digest"], spec["goal"], spec["domain"], sorted(plan, key=lambda p: p["task"]),
                      report["source"], report["harness"], report["version"]])
-    trial = dict(schema=1, kind="development", run_id=spec["run_id"], cohort=cohort,
+    trial = dict(schema=2, kind="development", run_id=spec["run_id"], cohort=cohort,
                  source=report["source"], policy=report["policy"], harness=report["harness"],
                  version=report["version"], plan_digest=spec["plan_digest"],
+                 protocol_digest=report["protocol_digest"],
                  session_hashes=sorted(digest(s) for s in sessions), wins=wins, parent=None, depth=0)
     if parent is None:
         return trial, None
@@ -44,7 +59,7 @@ def development_trial(spec, plan, report, wins, sessions, parent, protocol):
     return trial, previous
 
 
-def _action(c):
+def signal(c):
     if not c["failing_families"]:
         return "CHECK_SATURATION"
     if c["failing_families"] < 2:
@@ -54,31 +69,51 @@ def _action(c):
     return "REVIEW_TRAINING_HYPOTHESIS"
 
 
+def summarize_histogram(bins):
+    """Anonymous [wins on one task, wins on the other, family count] bins.
+
+    There are at most 15 bins. Each family consumes eight sessions. The 16
+    cross-products describe the independent-draw estimate, not the sample size.
+    """
+    require(isinstance(bins, list) and 0 < len(bins) <= 15, "invalid pair histogram")
+    c = Counter(families=0, failing_families=0, mixed=0, all_pass=0, all_fail=0)
+    last = (-1, -1)
+    for row in bins:
+        require(isinstance(row, list) and len(row) == 3 and all(type(v) is int for v in row),
+                "invalid histogram entry")
+        x, y, count = row
+        require(0 <= x <= y <= 4 and last < (x, y) and 0 < count <= 12_500, "invalid family counts")
+        last = (x, y)
+        c["families"] += count
+        c["failing_families"] += count * (x < 4)
+        c["both_pass"] += count * x * y
+        c["passes"] += count * (x + y)
+        for k in (x, y):
+            c["all_pass" if k == 4 else "all_fail" if not k else "mixed"] += count
+    n = c["families"]
+    return dict(c, attempts=8*n, paired_attempts=16*n, pair_rate=c["both_pass"] / (16*n),
+                decision=signal(c), pair_histogram=bins)
+
+
 def _summary(pairs, wins, previous):
-    c = Counter(families=len(pairs), failing_families=0, mixed=0, all_pass=0, all_fail=0)
-    rates, old_rates = [], []
+    bins = Counter()
+    prior_wins = improved = worsened = 0
     for a, b in pairs:
+        require(a["repeats"] == b["repeats"] == 4, "expected four attempts per task")
         x, y = wins[a["task"]], wins[b["task"]]
-        n, m = a["repeats"], b["repeats"]
-        # Sessions have no common random seed. Integrate over all pairings,
-        # then weight independent families equally, not n*m times.
-        rates.append((x * y) / (n * m))
-        c["both_pass"] += x * y
-        c["paired_attempts"] += n * m
-        c["passes"] += x + y
-        c["attempts"] += n + m
-        c["failing_families"] += int(x < n or y < m)
-        for k, attempts in ((x, n), (y, m)):
-            c["all_pass" if k == attempts else "all_fail" if not k else "mixed"] += 1
+        bins[min(x, y), max(x, y)] += 1
         if previous:
             old = previous["wins"]
-            old_rates.append((old[a["task"]] * old[b["task"]]) / (n * m))
-    result = dict(c, pair_rate=sum(rates) / len(rates), decision=_action(c))
+            before = old[a["task"]] * old[b["task"]]
+            prior_wins += before
+            improved += x*y > before
+            worsened += x*y < before
+    result = summarize_histogram([[x, y, n] for (x, y), n in sorted(bins.items())])
     if previous:
         result["change"] = {
-            "delta_pp": 100 * (result["pair_rate"] - sum(old_rates) / len(old_rates)),
-            "improved_families": sum(r > p for r, p in zip(rates, old_rates)),
-            "worsened_families": sum(r < p for r, p in zip(rates, old_rates)),
+            "delta_pp": 100 * (result["both_pass"] - prior_wins) / result["paired_attempts"],
+            "improved_families": improved,
+            "worsened_families": worsened,
         }
     return result
 

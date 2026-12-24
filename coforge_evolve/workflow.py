@@ -2,9 +2,9 @@
 
 from .coforge import build_tasks
 from .domains import Case, digest, probe_counts, require, slug, solve, temporal, validate
-from .feedback import analyze, development_trial
+from .feedback import PAIR_METRIC, analyze, development_trial
 from .pack import export, fresh_dir, read, tree_hash, write
-from .recipes import TRAIN, allocation, materialize
+from .recipes import TRAIN, allocation, development_inputs, materialize
 
 
 def initialize(dest, run_id, goal, *, domain=None, cases_path=None, seed=42, cap=48):
@@ -51,14 +51,23 @@ def load_plan(root):
     require(snapshot(root, plan) == spec["plan_digest"], "changed plan or task files")
     require(sum(p["repeats"] for p in plan) == spec["planned_sessions"] <= spec["session_cap"],
             "invalid budget")
+    development_inputs(plan)
+    for p in plan:
+        require(digest(_public_inputs(root, p)) == p["inputs_digest"],
+                "inputs_digest differs from public inputs")
     return spec, plan
+
+
+def _public_inputs(root, entry):
+    folder = root / "public" / slug(entry["task"]) / "inputs"
+    return {f.stem: read(f) for f in folder.glob("*.json")}
 
 
 def mock_rows(root, rule="previous"):
     spec, plan = load_plan(root)
     require(spec["domain"] == "temporal", "mock uses the temporal domain only")
     for p in plan:
-        inputs = {f.stem: read(f) for f in (root/"public"/p["task"]/"inputs").glob("*.json")}
+        inputs = _public_inputs(root, p)
         key = read(root/"control/tests"/p["task"]/"key.json")
         prediction = solve(inputs, "previous" if rule in ("mixed", "tradeoff") else rule)
         reward = int(prediction == key)
@@ -84,7 +93,7 @@ def _review(spec, plan, rows, *, parent=None, protocol=None):
     expected = {(p["task"], i): p for p in plan for i in range(1, p["repeats"] + 1)}
     profiles, sessions, seen = set(), set(), set()
     scores = {}
-    checkpoints = set()
+    checkpoints, protocols = set(), set()
     for row in rows:
         key = (row["task"], row["repeat"])
         require(type(key[1]) is int and key in expected and key not in seen, "unexpected/duplicate attempt")
@@ -96,11 +105,13 @@ def _review(spec, plan, rows, *, parent=None, protocol=None):
         if row.get("verified") is True:
             profiles.add(profile)
             checkpoints.add(digest(row.get("checkpoint")))
+            protocols.add(digest(row.get("evaluation_protocol")))
         r = row.get("reward")
         if (row.get("verified") is True and type(r) in (int, float) and r in (0, 1)
                 and all(isinstance(x, str) and x.strip() for x in profile)):
             scores[key] = int(r)
     require(len(profiles) <= 1 and len(checkpoints) <= 1, "mixed runs, policies or harness versions")
+    require(len(protocols) <= 1, "mixed evaluation protocols")
     result = dict(run_id=spec["run_id"], plan_digest=spec["plan_digest"],
                   planned=len(expected), valid=len(scores), missing=len(expected)-len(seen),
                   invalid=len(seen)-len(scores), training_authorized=False)
@@ -108,11 +119,13 @@ def _review(spec, plan, rows, *, parent=None, protocol=None):
         return dict(result, decision="REPAIR_EVIDENCE"), None
     source, policy, harness, version = profiles.pop()
     require(harness == "pi" and source in {"lrm_eval", "simulation", "polar"}, "unexpected source")
-    result.update(source=source, policy=policy, harness=harness, version=version)
+    result.update(source=source, policy=policy, harness=harness, version=version,
+                  pair_metric=PAIR_METRIC, protocol_digest=protocols.pop(),
+                  checkpoint_digest=checkpoints.pop())
     wins = {p["task"]: sum(scores[p["task"], i] for i in range(1, p["repeats"] + 1))
             for p in plan}
     trial, previous = development_trial(spec, plan, result, wins, sessions, parent, protocol)
-    trial["checkpoint_digest"] = checkpoints.pop()
+    trial["checkpoint_digest"] = result["checkpoint_digest"]
     cells, slices = analyze(plan, wins, previous)
     weakest = min(cells, key=lambda k: cells[k]["pair_rate"])
     result.update(passed=sum(scores.values()), cells=cells, slices=slices, weakest=weakest,
@@ -127,14 +140,18 @@ def diagnose(spec, plan, rows):
 def _export_arms(out, spec, plan, report, arms):
     known = {p["family"] for p in plan}
     prompts = {p["task"] for p in plan}
+    known_inputs = development_inputs(plan)
     report["arm_digests"] = {}
     report["lrm_datasets"] = {}
     for folder, items in arms.items():
         groups = {item.family for item in items}
         require(not groups & known and not prompts.intersection(item.task for item in items),
                 "family or task leakage")
+        inputs = {item.inputs_digest for item in items}
+        require(len(inputs) == len(items) and inputs.isdisjoint(known_inputs), "input leakage")
         if report["proposal"] != "rebalance_ab":
             known |= groups
+            known_inputs |= inputs
         name = f'{spec["run_id"][:34]}-{digest([x.task for x in items])[:12]}-{folder}'
         report["lrm_datasets"][folder] = name + "-train"
         export(out / folder, items, name, screening=False)
@@ -149,6 +166,8 @@ def _propose_arms(spec, plan, report, pairs, strategy, replace, pool):
     if strategy == "rebalance":
         recipe = allocation(report["cells"], pairs, replace)
         report["recipe"] = recipe
+        report["pair_budget"] = pairs
+        report["replacement_cap"] = replace
         if "hold" not in recipe:
             report.update(target=recipe["target"], decision=TRAIN)
             if spec["domain"] != "temporal" and pool is None:

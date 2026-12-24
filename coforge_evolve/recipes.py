@@ -3,6 +3,7 @@
 from collections import defaultdict
 from math import ceil
 import random
+import re
 
 from .domains import Case, digest, require, temporal, validate
 from .pack import read
@@ -50,11 +51,23 @@ def allocation(cells, pairs, replace):
                 a=a, b=b, replace_cap=replace, moved_pairs=moved)
 
 
+def development_inputs(plan):
+    """Require the input-only identities committed by the original screening plan."""
+    hashes = [p.get("inputs_digest") for p in plan]
+    require(hashes and all(isinstance(h, str) and re.fullmatch("[0-9a-f]{64}", h) for h in hashes)
+            and len(set(hashes)) == len(hashes),
+            "missing, duplicate or invalid inputs_digest. Re-export the development pack")
+    return set(hashes)
+
+
 def _pool(path, plan):
     cases = validate([Case(**r) for r in read(path)])
+    # Inspect the entire pool before sampling, even cells that get zero allocation.
+    seen = development_inputs(plan)
     require(not {p["family"] for p in plan}.intersection(c.family for c in cases)
-            and not {p["task"] for p in plan}.intersection(c.task for c in cases),
-            "training pool overlaps development families or prompts")
+            and not {p["task"] for p in plan}.intersection(c.task for c in cases)
+            and seen.isdisjoint(c.inputs_digest for c in cases),
+            "training pool overlaps development families, prompts or inputs")
     groups = defaultdict(list)
     for case in cases:
         groups[case.family].append(case)

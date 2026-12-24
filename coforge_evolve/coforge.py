@@ -45,7 +45,7 @@ def build_tasks(goal: str, run_id: str) -> list[dict]:
     ]
 
 
-def _call(*args: str) -> list[dict]:
+def _response(*args: str) -> dict:
     # Do not forward stderr, transport payloads or command lines into shared logs.
     try:
         result = subprocess.run(
@@ -61,7 +61,11 @@ def _call(*args: str) -> list[dict]:
     rows = payload.get("tasks")
     if not isinstance(rows, list) or not all(isinstance(t, dict) for t in rows):
         raise RuntimeError("unrecognized CoForge task response")
-    return rows
+    return payload
+
+
+def _call(*args: str) -> list[dict]:
+    return _response(*args)["tasks"]
 
 
 def _validate_owners(owners: dict) -> None:

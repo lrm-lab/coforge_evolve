@@ -178,19 +178,22 @@ class FeedbackTests(unittest.TestCase):
         launch.return_value.returncode = 0
         dest = self.work / "arms"
         # Synthetic receipt fixtures, subprocess mocked for both arms.
-        rows = [dict(r, source="polar") for r in mock_rows(self.root, "tradeoff")]
+        from tests.test_training import deployment
+        framework, trl, runtime = deployment(self.work)
+        rows = [dict(r, source="polar", policy="fixture", version="pi-v1")
+                for r in mock_rows(self.root, "tradeoff")]
         report = propose(self.root, rows, dest, strategy="rebalance")
         registration = self.work / "receipt.json"
 
         def command(arm, model="same", steps=2):
-            return ["train", dest, "--arm", arm, "--framework", "f", "--trl", "t",
+            return ["train", dest, "--arm", arm, "--framework", framework, "--trl", trl,
                     "--server", "s", "--vllm", "v", "--sandbox", "docker", "--model", model,
                     "--steps", steps, "--output", self.work / arm]
 
         def run(arm, **opts):
             args = command(arm, **opts)
             plan = self.cli(*args)
-            write(registration, plan["binding"])
+            write(registration, dict(plan["binding"], runtime=runtime))
             with redirect_stderr(io.StringIO()):
                 return main(list(map(str, args + ["--execute", "--registration", registration,
                                                   "--approved-digest", report["arm_digests"][arm]])))

@@ -38,6 +38,11 @@ class Case:
     def task(self):
         return "case-" + digest([self.instruction, self.inputs])[:16]
 
+    @property
+    def inputs_digest(self):
+        """Stable across instruction rewrites, relabeling and JSON object key order."""
+        return digest(self.inputs)
+
 
 def validate(cases):
     """Require complete pairs, no duplicate prompts and an observable target flip."""
@@ -58,6 +63,8 @@ def validate(cases):
         digest(c.expected)
         families[c.family].append(c)
     require(len({c.task for c in cases}) == len(cases), "duplicate public task")
+    # Rephrasing an existing example cannot create an independent family.
+    require(len({c.inputs_digest for c in cases}) == len(cases), "duplicate public inputs")
     for group in families.values():
         require(len(group) == 2, "each family needs one complete contrast pair")
         a, b = group

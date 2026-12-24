@@ -154,7 +154,9 @@ class WorkflowTests(unittest.TestCase):
         dest = self.work/"ab"
         code, _ = self.cli("diagnose",self.root,"--episodes",path,"--out",dest)
         self.assertEqual(code,0)
-        args = ["train",dest,"--arm","b","--framework","f","--trl","t","--server","s",
+        from tests.test_training import deployment
+        framework, trl, runtime = deployment(self.work)
+        args = ["train",dest,"--arm","b","--framework",framework,"--trl",trl,"--server","s",
                 "--vllm","v","--model","m","--sandbox","docker","--output",self.work/"checkpoint"]
         with patch("subprocess.run",return_value=subprocess.CompletedProcess([],0)) as launch:
             _, plan = self.cli(*args)
@@ -166,10 +168,10 @@ class WorkflowTests(unittest.TestCase):
             self.assertEqual(plan["argv"][plan["argv"].index("--n-tasks")+1],"12")
             receipt = self.work/"approval.json"
             args.extend(["--approved-digest",plan["binding"]["digest"],"--execute","--registration",receipt])
-            write(receipt,dict(plan["binding"],split="other-train"))
+            write(receipt,dict(plan["binding"],split="other-train",runtime=runtime))
             with self.assertRaises(SystemExit):
                 self.cli(*args)
-            write(receipt,plan["binding"])
+            write(receipt,dict(plan["binding"],runtime=runtime))
             self.assertEqual(self.cli(*args)[0],0)
             self.assertNotIn("--plan",launch.call_args.args[0])
             with self.assertRaises(SystemExit):

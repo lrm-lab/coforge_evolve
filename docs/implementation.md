@@ -2,7 +2,7 @@
 
 **第一版目标**　让一名懂应用、会看日志的研发人员，提出一个业务目标，确认正反例，完成一次成本可控、有独立验收的模型改进实验。若证据表明不适合训练，交付停止原因和可复现的失败案例。
 
-先用一个模型、一种 Pi 配置、一个业务能力验证。主控、诊断、合成和验题可运行在 CPU 主机，只有 Runner 持有远程执行权限。独立端保管终验，部署位置可选独立账号或服务。无需为每个角色部署一套模型。
+先用一个模型、一种 Pi 配置、一个业务能力验证。五个 Agent 可运行在 CPU 主机，默认只有 Master 持有远程 GPU 权限。Runner 准备计划并复核结果。若显式选用 `--gpu-owner Runner`，改由 Runner 提交作业。独立端保管终验，部署位置可选独立账号或服务。无需为每个角色部署一套模型。
 
 ## 1. 第一轮业务案例
 
@@ -73,7 +73,7 @@ python3 "$LRM/run.py" pilot-train --config runs/pilot/control/harbor/harbor.toml
   --api-format openai_chat_completions --attempts 4 --concurrent 1 --batch pilot --plan
 ```
 
-确认计划后，由 Runner 传入审核时保存的 `plan_digest`。以下第一条会真实发起诊断。执行前锁定实例和成本上限，确认代理、工具和 Docker 环境已通过单题检查。
+确认计划后，由持有 GPU 权限的执行者传入审核时保存的 `plan_digest`。以下第一条会真实发起诊断。执行前锁定实例和成本上限，确认代理、工具和 Docker 环境已通过单题检查。
 
 ```bash
 python3 -m coforge_evolve lrm runs/pilot --framework "$LRM" \
@@ -118,7 +118,7 @@ python3 -m coforge_evolve diagnose runs/pilot --polar-batch trial01 \
 | CHECK_SATURATION | 全部通过。补无关扰动与捷径测试，通过后转回归或换格 |
 | COLLECT_MORE_FAMILIES | 失败局限于一个题族。用新来源复现 |
 | REVIEW_SOLVABILITY | 最弱格没有同题内奖励差异，先检查可解性、评分、难度和教师示范 |
-| REVIEW_TRAINING_HYPOTHESIS | 至少两个题族出现失败且最弱格有混合成败。提交人工审核，不能自动认定根因 |
+| REVIEW_TRAINING_HYPOTHESIS | 目标格至少两个题族出现失败且有同题混合成败。提交人工审核，不能自动认定根因 |
 
 默认 `paired` 策略下，时点插件在证据不足或奖励无差异时只生成 probe。满足假设条件时生成两个独立数据包，A 为独立事件，B 为成对改变关键事实的新事件，均与筛查题族分开。两边题量相同但独立事件数不同，比较的是整套采样策略。另一种 [`rebalance` 策略](rebalance.md)固定两组题对总量，只改变部分整对题的分配。两包都需复核实际 Token、难度、可解性、数据泄漏与异常行为。
 
@@ -136,7 +136,19 @@ python3 -m coforge_evolve train runs/review --arm b --framework "$LRM" \
   --model "$TRAIN_MODEL" --sandbox docker --steps 1 --output runs/b-smoke
 ```
 
-4. 训练执行机的独立登记回执是 JSON 对象，包含 server、vllm、model、split、digest、tasks、sandbox、steps、trial_digest、arm。它必须与计划输出的 binding 完全一致。旧提案需用原开发回执重新诊断。部署侧需核实真实挂载和服务版本，不要把计划本身当成登记证据。检查凭据、显存、采样证据和预算后，在原命令追加 `--execute --registration /trusted/b-registration.json --approved-digest "$APPROVED_B_DIGEST"`。执行会占用 GPU。同一提案目录中首次执行时锁定开发记录、模型标识、题数、沙箱和步数。两个执行端须共用该目录，集群配额、实际权重和 Token 仍需部署侧核实。
+4. 由执行端根据真实部署独立出具 JSON 登记回执。顶层字段与预览的 `binding` 逐项匹配，另加一个 `runtime` 对象。它必须包含以下四项，值均为 64 位小写十六进制 SHA-256。预览输出不能充当部署证明。
+
+   | runtime 字段 | 执行端核实的对象 |
+   |---|---|
+   | `base_weights_sha256` | 实际加载的初始权重 |
+   | `framework_sha256` | 固定的训练框架制品 |
+   | `trl_sha256` | 实际使用的 TRL 制品 |
+   | `sampling_sha256` | 实际生效的采样配置 |
+
+   `binding` 包含 server、vllm、model、split、digest、tasks、sandbox、steps、trial_digest、arm、framework、trl、code_digest 和 argv_digest。程序会核对两组题包、本地脚本、配方与参数。缺少本地入口文件时可预览，但 `code_digest` 为空，不能执行。程序无法远程检查实际载入的权重，仍需可信执行端核实挂载、版本、预算和登记来源。
+
+   在原命令追加 `--execute --registration /trusted/b-registration.json --approved-digest "$APPROVED_B_DIGEST"` 才会提交训练。两组使用同一个提案目录和一致的运行路径。首次执行写入 `train-contract.json`，另一组的底座、配置、采样或步数不一致时会被拒绝。两组各自核准数据摘要并选用独立的新输出目录。旧提案按[迁移步骤](rebalance.md#评测可比性与旧包迁移)重新诊断。
+
 5. 一步只验证参数更新和下一次采样实际使用新权重。正式实验从相同 M0 分别启动 A、B，配平训练 Token、采样上限与模型选择方法，关闭跨题记忆。固定 TRL 示例内部使用种子 0，多种子正式复验需要支持显式种子的独立训练实现。任何模拟结果都不能填入盲测。
 6. 封存候选，交[独立评测端](compare.md)做目标迁移、回归和严重事件检查。B 对 M0 回答模型有没有变强，B 对 A 回答定向合成是否有额外收益。模型版本回退、上线和经验晋级由负责人决定。
 

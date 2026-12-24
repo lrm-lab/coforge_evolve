@@ -5,11 +5,10 @@ from pathlib import Path
 import subprocess
 import sys
 
-from .domains import require, slug
+from .domains import require
 from .evidence import polar_rows
-from .feedback import load_trial
-from .lrm import episodes, screen_command, training_command
-from .pack import persist_once, read, tree_hash
+from .lrm import episodes, screen_command
+from .training import training_plan
 from .workflow import initialize, load_plan, mock_rows, propose
 
 
@@ -60,32 +59,7 @@ def dispatch(a):
             "backend": "lrm_eval", "sessions": spec["planned_sessions"],
             "plan_digest": spec["plan_digest"], "model": a.model, "pi_version": a.pi_version})
     if a.action == "train":
-        report = read(a.proposal / "diagnosis.json")
-        require(report.get("source") in {"lrm_eval", "polar"} and
-                report.get("decision") == "REVIEW_TRAINING_HYPOTHESIS" and
-                report.get("proposal") in {"equal_size_ab", "rebalance_ab"},
-                "requires a reviewed live A/B proposal")
-        load_trial(a.proposal, report)
-        pack = a.proposal / a.arm / "control/harbor"
-        split = str((pack / "train").resolve())
-        data_hash = tree_hash(pack)
-        require(data_hash == report["arm_digests"][a.arm], "changed training pack")
-        cmd = training_command(a.framework, a.trl, a.server, a.vllm, a.model,
-                               split, a.output, a.steps, slug(a.sandbox), report["tasks_per_pack"])
-        binding = {"server": a.server, "model": a.model, "vllm": a.vllm, "split": split,
-                   "trial_digest": report["trial_digest"], "arm": a.arm,
-                   "digest": data_hash, "tasks": report["tasks_per_pack"], "sandbox": a.sandbox,
-                   "steps": a.steps}
-        if a.execute:
-            require(a.registration and read(a.registration) == binding,
-                    "a matching deployment-side --registration receipt is required")
-            require(a.approved_digest == data_hash, "review and provide --approved-digest for this arm")
-            require(not a.output.exists(), "choose a new checkpoint output directory")
-            # One immutable contract even if the two arms launch concurrently.
-            contract = {k: binding[k] for k in ("trial_digest", "model", "tasks", "sandbox", "steps")}
-            lock = a.proposal / "train-contract.json"
-            persist_once(lock, contract)
-            require(read(lock) == contract, "training settings differ between A and B")
+        cmd, binding = training_plan(a)
         marker = a.proposal / f"train-{a.arm}.intent.json"
         return launch(cmd, a.execute, marker, {"binding": binding})
 

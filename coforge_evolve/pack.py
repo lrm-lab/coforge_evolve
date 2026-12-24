@@ -144,7 +144,7 @@ def export(root, cases, name, *, attempts=4, screening=True):
         emit_harbor(harbor / "train" / case.task, case, pub, tests)
         checksum = tree_hash(pub)
         plan.append({"task": case.task, "family": case.family, "cell": case.cell,
-                     "tags": case.tags,
+                     "tags": case.tags, "inputs_digest": case.inputs_digest,
                      "key_sha256": file_hash(tests / "key.json"), "task_sha256": checksum,
                      "repeats": attempts})
         if screening:
