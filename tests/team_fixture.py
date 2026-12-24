@@ -70,13 +70,14 @@ class FakeCoForge:
             prev = int(get("--blocked-by")) if "--blocked-by" in cmd else None
             row = self.tasks[n] = dict(number=n, id=str(uuid4()), messageId=get("--message-id"),
                 conversationId=self.channel, title=get("--title"), description=get("--description"),
-                owner=self._person(get("--assignee")), creator=self._person(self.actor), revision=1,
+                owner=self._person(get("--assignee")) if "--assignee" in cmd else None, creator=self._person(self.actor), revision=1,
                 status=get("--status"), parent={"number": parent} if parent else None,
                 blockedBy=[{"number": prev}] if prev else [],
                 blocked=bool(prev and self.tasks[prev]["status"] not in ("done", "closed")))
             self.history[n] = []
             self._event(n, "created", {"taskNumber": n, "status": row["status"]})
-            self._event(n, "assignee_changed", {"assigneeType": "agent", "assigneeId": row["owner"]["id"]})
+            if row["owner"]:
+                self._event(n, "assignee_changed", {"assigneeType": "agent", "assigneeId": row["owner"]["id"]})
             return {"tasks": [row]}
 
         n = int(get("--number"))
@@ -87,6 +88,9 @@ class FakeCoForge:
         elif op != "show":
             assert op in ("claim", "amend", "update")
             actor = self._person(self.actor)
+            if op == "claim" and row["owner"] is None:
+                row["owner"] = actor
+                self._event(n, "assignee_changed", {"assigneeType": "agent", "assigneeId": actor["id"]})
             assert row["owner"] == actor or (
                 op == "update" and get("--status") == "closed" and row["creator"] == actor
             )

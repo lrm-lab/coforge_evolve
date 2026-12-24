@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import board, bootstrap, comms
+from . import board, bootstrap, channels, comms
 from .domains import digest, require, slug
 from .evolution import decide
 from .execution import validate_request, handoff
@@ -26,6 +26,10 @@ class Master:
 
     def validate_start(self, run_id, goal, message_id, mode, rounds, budget):
         require(not self.s, "project exists. Use status and tick")
+        return self.validate_config(run_id, goal, message_id, mode, rounds, budget)
+
+    @staticmethod
+    def validate_config(run_id, goal, message_id, mode, rounds, budget):
         require(len(slug(run_id)) <= 25 and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{3,80}", message_id),
                 "choose a short run ID and the original channel message ID")
         require(mode in ("live", "rehearsal") and 1 <= rounds <= 20 and 0 <= budget <= 100000,
@@ -33,7 +37,8 @@ class Master:
         require(mode != "rehearsal" or budget == 0, "rehearsals spend no model budget")
         return board.public(goal, 500)
 
-    def start(self, run_id, goal, target, message_id, owners, contact, mode, rounds, budget, gpu_owner="Master"):
+    def start(self, run_id, goal, target, message_id, owners, contact, mode, rounds, budget, gpu_owner="Master",
+              *, launch=None):
         goal = self.validate_start(run_id, goal, message_id, mode, rounds, budget)
         require(gpu_owner in ("Master", "Runner"), "unknown GPU owner")
         ids = bootstrap.team_ids(target, owners)
@@ -43,19 +48,52 @@ class Master:
                       budget=budget, gpu_owner=gpu_owner, jobs={}, reserved=0, revision=1, attempt=1, round=1, history=[],
                       log=[], serial=0, outbox=[], parent=None, gate=None, plan="", receipts={},
                       phase="active", role="Diagnosis", current=None, training_authorized=False)
+        if launch is not None:
+            require(launch["ids"] == ids and launch["dispatch"] in ("assign", "claim"),
+                    "changed launch identities or dispatch mode")
+            self.s.update(launch=launch, dispatch=launch["dispatch"])
+            self.check_identity()
         self._stage("Diagnosis")
         self.j.record("start", goal=goal, mode=mode)
-        self.j.flush(self._send)
+        self._flush()
 
     def check_identity(self):
         s = self.s
         require(s and bootstrap.team_ids(s["target"], s["owners"]) == s["ids"],
                 "wrong workspace or changed team. Reconcile before continuing")
         comms.check_human(s["target"], s["contact"])
+        if "launch" in s:
+            channels.verify_scope(s["target"], s["ids"]["workspace"], s["ids"]["channel"],
+                                  s["launch"]["visibility"])
+            contact = bootstrap._index(bootstrap.workspace_info(), "humans")[s["contact"]]
+            require(bootstrap.person_id(s["contact"], "human", contact) == s["launch"]["human"],
+                    "project contact changed")
+
+    def check_dispatch(self):
+        """Do not infer permission to delegate from channel creation or a card click."""
+        s = self.s
+        if "launch" in s:
+            auth = channels.authority(s["target"], s["owners"]["Master"])
+            require(auth["status"] == "coordinator" and auth["workspace"] == s["ids"]["workspace"]
+                    and auth["master_id"] == s["ids"]["agents"]["Master"]
+                    and auth["channel"] == s["ids"]["channel"],
+                    "restore the channel coordinator before dispatch")
+
+    def _flush(self):
+        # Run this before marking any external write as issued. A failed check
+        # cannot create a phantom pending operation or obstruct a pause.
+        if any(op["op"] == "create" for op in self.s["outbox"]):
+            self.check_dispatch()
+        self.j.flush(self._send)
 
     def _header(self):
         s = self.s
-        return dict(run_id=s["run_id"], ticket=s["ticket"], goal=s["goal"], mode=s["mode"],
+        bound = {}
+        if "launch" in s:
+            bound = dict(dispatch=s["dispatch"], workspace=s["ids"]["workspace"],
+                         visibility=s["launch"]["visibility"],
+                         master_id=s["ids"]["agents"]["Master"], assignee_id=s["ids"]["agents"][s["role"]])
+        return dict(**bound, run_id=s["run_id"], ticket=s["ticket"], goal=s["goal"], mode=s["mode"],
                     gpu_owner=s["gpu_owner"], master=s["owners"]["Master"][1:], contact=s["contact"][1:])
 
     def _gate(self):
@@ -145,6 +183,11 @@ class Master:
                             "请核对原始评分凭据后提交报告，禁止重复运行。")
                 elif role == "Runner" and s["mode"] == "live" and s["gpu_owner"] == "Master":
                     text += " GPU 仅由 Master 访问。请用 team prepare 交接，勿自行提交。"
+                revision = s.get("launch", {}).get("code_ref")
+                if revision:
+                    text += f" 固定仓库提交 {revision}。"
+                if s.get("dispatch") == "claim" and not s.get("gpu_report"):
+                    text += " 本群采用定向认领，请指定成员亲自接单。"
                 comms.send(channel, text, s["owners"][role])
             elif item.get("notify"):
                 comms.send(channel, item["text"], s["owners"][item["notify"]])
@@ -238,10 +281,50 @@ class Master:
         else:
             self._stage(board.ROLES[board.ROLES.index(role)+1])
 
-    def update(self, action, *, diagnosis=None, goal=None, budget=None, op_id=None, result=None, ref=None):
+    def _use_claim(self, op_id, result):
+        """Explicit recovery after a confirmed, non-committing assignment refusal."""
         s = self.s
-        self.check_identity()
+        queue = s["outbox"]
+        role = s["role"]
+        require(result == "absent" and s.get("dispatch") == "assign" and s.get("launch")
+                and s["phase"] == "active" and s["current"] is None and s["parent"]
+                and queue and queue[0]["id"] == op_id and queue[0]["issued"]
+                and queue[0]["op"] == "create" and queue[0]["role"] == role,
+                "expected a failed assignment and verified absence")
+        self.check_dispatch()
+        require(board.parse(self._parent()) == s["gate"], "changed parent gate")
+        name = board.title(s["ticket"], role)
+        require(not any(t["title"] == name for t in board._call("list", "--target", s["target"],
+                                                                "--status", "all")),
+                "matching task exists. Reconcile with tick")
+        s["dispatch"] = "claim"
+        queue[0]["issued"] = False
+        # First amend the parent so the worker can verify both halves of the handoff.
+        self._gate()
+        queue.insert(0, queue.pop())
+        self.j.record("dispatch_changed", id=op_id, result=result, dispatch="claim")
+        self.j.save()
+
+    def update(self, action, *, diagnosis=None, goal=None, budget=None, op_id=None, result=None, ref=None,
+               use_claim=False):
+        s = self.s
+        notify_worker = True
+        if action == "pause" and s.get("launch"):
+            # A departed worker must not prevent the original Master from
+            # freezing the board. Never notify a replacement with the same name.
+            master = s["owners"]["Master"]
+            ids = s["ids"]
+            require(bootstrap._caller() == (master, ids["agents"]["Master"], ids["workspace"]),
+                    "wrong Master")
+            channels.verify_scope(s["target"], ids["workspace"], ids["channel"], s["launch"]["visibility"])
+            roster = bootstrap.channel_roster(s["target"])
+            worker = bootstrap._index(roster, "agents").get(s["owners"][s["role"]])
+            notify_worker = worker is not None and worker["id"] == ids["agents"][s["role"]]
+        else:
+            self.check_identity()
         if action == "recover":
+            if use_claim:
+                return self._use_claim(op_id, result)
             self.j.resolve(op_id, result)
             return
         # A lost notification must not prevent the human from stopping an active worker.
@@ -252,7 +335,7 @@ class Master:
             s["outbox"].clear()
         if s["outbox"]:
             require(action == "tick", "pending operation. Inspect status and reconcile first")
-            self.j.flush(self._send)
+            self._flush()
             return
         phase = s["phase"]
         if action == "tick":
@@ -265,8 +348,9 @@ class Master:
             s["resume_phase"] = phase
             s["phase"] = "paused"
             self._gate()
-            self.j.queue("message", notify=s["role"],
-                         text=f"[{s['ticket']}] 暂停派发和交付。请核对外部作业，暂停不会自动取消作业。")
+            if notify_worker:
+                self.j.queue("message", notify=s["role"],
+                             text=f"[{s['ticket']}] 暂停派发和交付。请核对外部作业，暂停不会自动取消作业。")
         elif action == "resume":
             require(phase == "paused", "only a manual pause can be resumed")
             s["phase"] = s.pop("resume_phase")
@@ -300,4 +384,4 @@ class Master:
             raise ValueError("unsupported transition")
         if action != "tick":
             self.j.record(action)
-        self.j.flush(self._send)
+        self._flush()

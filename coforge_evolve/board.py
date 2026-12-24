@@ -45,10 +45,12 @@ def parse(row):
     return data
 
 
-def verify(row, owner, master, name, *, ids=None):
+def verify(row, owner, master, name, *, ids=None, allow_claim=False):
     require(row["title"] == name and type(row["number"]) is int and row["number"] > 0,
             "unexpected task identity")
     for key, handle in (("owner", owner), ("creator", master)):
+        if key == "owner" and allow_claim and row["status"] == "todo" and row.get(key) is None:
+            continue
         person = row.get(key) or {}
         require(person.get("kind") == "agent" and person.get("handle") == handle[1:],
                 "task identity or assignment changed")
@@ -85,7 +87,12 @@ def create(s, brief, uncertain):
         n = matches[0]["number"]
     else:
         args = ["create", "--target", channel, "--message-id", s["message_id"], "--title", name,
-                "--description", description(brief), "--status", stage, "--assignee", s["owners"][role]]
+                "--description", description(brief), "--status", stage]
+        if "launch" in s:
+            project = s["launch"]["project"]
+            args.extend(["--project", project] if project else ["--no-project"])
+        if root or s.get("dispatch") != "claim":
+            args.extend(["--assignee", s["owners"][role]])
         if not root:
             args.extend(["--alongside", "--parent", str(s["parent"])])
             if brief.get("previous"):
@@ -107,7 +114,8 @@ def checked(s, n, role):
     ids = {handle: s["ids"]["agents"][r] for r, handle in s["owners"].items()}
     require(row["conversationId"] == s["ids"]["channel"], "wrong channel id")
     name = title(s["run_id"] if role == "Master" else s["ticket"], role)
-    return verify(row, s["owners"][role], s["owners"]["Master"], name, ids=ids)
+    return verify(row, s["owners"][role], s["owners"]["Master"], name, ids=ids,
+                  allow_claim=role != "Master" and s.get("dispatch") == "claim")
 
 
 def relations(row, brief):
@@ -151,11 +159,26 @@ def work_item(target, n, actor):
     require(role in ROLES and _HANDLE.fullmatch(master) and _HANDLE.fullmatch(actor)
             and actor != master and actor == "@" + brief["assignee"], "wrong agent or role")
     slug(brief["ticket"])
-    verify(row, actor, master, title(brief["ticket"], role))
+    claim = brief.get("dispatch") == "claim"
+    ids = None
+    if "assignee_id" in brief or claim:
+        # An unreserved task may be claimed only by the intended Agent. Check
+        # both identities before asking the platform for an atomic claim.
+        from .bootstrap import _caller
+        from .channels import verify_scope
+        caller, agent_id, workspace = _caller()
+        require((caller, agent_id, workspace) == (actor, brief["assignee_id"], brief["workspace"]),
+                "worker identity changed")
+        verify_scope(target, workspace, row["conversationId"], brief["visibility"])
+        ids = {actor: agent_id, master: brief["master_id"]}
+    verify(row, actor, master, title(brief["ticket"], role), ids=ids, allow_claim=claim)
     relations(row, brief)
     root = fetch(target, brief["parent"])
-    verify(root, master, master, title(brief["run_id"], "Master"))
+    verify(root, master, master, title(brief["run_id"], "Master"), ids=ids)
     gate = parse(root)
+    if ids:
+        require(all(gate.get(k) == brief[k] for k in ("workspace", "master_id", "dispatch", "visibility"))
+                and gate.get("assignee_id") == brief["assignee_id"], "changed assignment")
     verify_history(target, root, master)
     verify_history(target, row, actor, done=row["status"] == "done")
     require(root["status"] == "in_progress" and gate["phase"] == "active"
