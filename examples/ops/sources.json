@@ -1,0 +1,40 @@
+{
+  "owner": "ops-1",
+  "sources": [
+    {
+      "id": "demo-dev",
+      "kind": "dev",
+      "path": "dev.json",
+      "origin": "synthetic",
+      "approved": true
+    },
+    {
+      "id": "demo-transfer",
+      "kind": "transfer",
+      "path": "transfer.json",
+      "origin": "synthetic",
+      "approved": true
+    },
+    {
+      "id": "demo-train",
+      "kind": "train",
+      "path": "train.json",
+      "origin": "synthetic",
+      "approved": true
+    },
+    {
+      "id": "demo-notes",
+      "kind": "notes",
+      "path": "notes.json",
+      "origin": "synthetic",
+      "approved": true
+    },
+    {
+      "id": "demo-examples",
+      "kind": "examples",
+      "path": "examples.json",
+      "origin": "synthetic",
+      "approved": true
+    }
+  ]
+}

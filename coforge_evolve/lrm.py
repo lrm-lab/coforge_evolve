@@ -68,13 +68,16 @@ def episodes(root, path):
             yield dict(result, repeat=i)
 
 
-def screen_command(root, framework, model, pi_version):
+def screen_command(root, framework, model, pi_version, *, concurrent=1, gateway_capture=False):
+    require(type(concurrent) is int and 1 <= concurrent <= 128, "invalid concurrency")
+    # OpenEnv owns its harness settings. LRM rejects API overrides in this mode.
+    api = ["--gateway-capture"] if gateway_capture else ["--api-format", "openai_chat_completions"]
     spec, _ = load_plan(root)
     folder = root.resolve() / "control"
     return [sys.executable, str(framework.resolve()/"run.py"), spec["run_id"]+"-train",
             "--config", str(folder/"harbor/harbor.toml"), "--all", "--agent", "pi",
-            "--agent-version", pi_version, "--model", model, "--api-format", "openai_chat_completions",
-            "--attempts", "4", "--concurrent", "1", "--batch", spec["run_id"],
+            "--agent-version", pi_version, "--model", model, *api,
+            "--attempts", "4", "--concurrent", str(concurrent), "--batch", spec["run_id"],
             "--output", str(folder/"batches")]
 
 
