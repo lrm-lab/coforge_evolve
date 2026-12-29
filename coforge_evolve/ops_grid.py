@@ -1,4 +1,6 @@
 """Freeze personal context in Harbor tasks. Read only receipt-backed development runs."""
+from contextlib import closing
+from http.client import HTTPConnection, HTTPException, HTTPSConnection
 import json
 import os
 from dataclasses import asdict, replace
@@ -54,6 +56,25 @@ def plan_run(folder, framework, model, pi_version, weights, concurrent, capture,
     booking = dict(contract=contract, plan_digest=spec["plan_digest"], sessions=spec["planned_sessions"],
                    command_digest=digest(cmd))
     return cmd, dict(booking, approval=digest(booking))
+
+
+def check_route(route):
+    """Verify the static adapter alias before dispatch. This is not remote attestation."""
+    url = urlsplit(os.environ["OPENAI_BASE_URL"])
+    require(url.scheme in ("http", "https") and url.hostname and not
+            (url.username or url.password or url.query or url.fragment), "invalid evaluation gateway")
+    kind = HTTPSConnection if url.scheme == "https" else HTTPConnection
+    try:
+        with closing(kind(url.hostname, url.port, timeout=15)) as client:
+            headers = {"Authorization": "Bearer " + os.environ["OPENAI_API_KEY"]}
+            client.request("GET", url.path.rstrip("/") + "/models", headers=headers)
+            with client.getresponse() as response:
+                require(response.status == 200, "cannot confirm deployed vLLM route")
+                models = json.loads(response.read(2_000_000))["data"]
+    except (HTTPException, OSError, ValueError, TypeError, KeyError):
+        raise ValueError("could not read the evaluation model list") from None
+    require(isinstance(models, list) and sum(isinstance(m, dict) and m.get("id") == route
+                                             for m in models) == 1, "adapter route is missing or ambiguous")
 
 
 def _observed(batch, raw, instruction):

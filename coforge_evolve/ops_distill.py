@@ -1,10 +1,9 @@
 """Build reviewable SFT candidates from independent training materials, never test traces."""
 import json
 import random
-import re
 
 from .domains import digest, require
-from .ops_sources import require_clean
+from .ops_sources import check_observations as _check_observations, protected_inputs, require_clean
 from .pack import file_hash, fresh_dir, write
 
 # The teacher can select the signal, never its decision rule.
@@ -72,33 +71,9 @@ def _case_prompt(case):
 
 
 def _protected(sources):
-    prompts, inputs = set(), set()
-    for split in ("dev", "transfer"):
-        for case in sources[split]:
-            prompts.update(" ".join(p.split()) for p in (case.instruction, _case_prompt(case)))
-            inputs.update((case.inputs_digest, digest(_files(case))))
-            inputs.update(digest(value) for value in case.inputs.values()
-                          if isinstance(value, (dict, list)) and value)
-    return prompts, inputs
-
-
-def _check_observations(prompt, protected):
-    # Check inline and wrapped JSON, including the body of a single input file.
-    decoder = json.JSONDecoder()
-    end = 0
-    for match in re.finditer(r"[\[{]", prompt):
-        if match.start() < end:
-            continue
-        try:
-            data, end = decoder.raw_decode(prompt, match.start())
-        except json.JSONDecodeError:
-            continue
-        queue = [data]
-        while queue:
-            node = queue.pop()
-            if isinstance(node, (dict, list)):
-                require(digest(node) not in protected, "evaluation inputs in training examples")
-                queue.extend(node.values() if isinstance(node, dict) else node)
+    cases = sources["dev"] + sources["transfer"]
+    prompts = {" ".join(p.split()) for case in cases for p in (case.instruction, _case_prompt(case))}
+    return prompts, protected_inputs(cases)
 
 
 def _rows(sources, target, seed, pairs, design):
