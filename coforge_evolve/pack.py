@@ -101,10 +101,9 @@ def emit_harbor(dest, case, pub, private):
     # Checks the scoring path only. Correctness must be verified before export.
     shutil.copyfile(private / "key.json", solution / "reference.json")
     script(solution / "solve.sh", "cp /solution/reference.json /app/answer.json")
+    # Local tasks inherit the directory name. In Harbor 0.25 [task].name is a
+    # registry package (org/name), which would change the ID in LRM receipts.
     (dest / "task.toml").write_text(f'''schema_version = "1.1"
-
-[task]
-name = "{case.task}"
 
 [metadata]
 split = "train"

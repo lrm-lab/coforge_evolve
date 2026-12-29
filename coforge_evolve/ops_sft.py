@@ -173,6 +173,12 @@ def candidate(folder, training_run, data_digest):
             binding["student_weights"] == evidence["student"]["weights"], "unrelated training receipt")
     verified = _verify(training_run / "adapter", binding["recipe"])
     require(all(receipt[k] == v for k, v in verified.items()), "adapter changed after training")
+    if "backend" in binding:
+        records = [read(training_run / f"runtime-{i}.json") for i in range(binding["cluster"]["world_size"])]
+        require((binding["model_snapshot"] == binding["student_weights"] or binding["parent"])
+                and receipt["route"] == "ops-" + verified["adapter_sha256"]
+                and digest(read(training_run / "metrics.json")) == receipt["metrics_digest"]
+                and digest(records) == receipt["runtime_digest"], "changed Spark training evidence")
     return receipt
 
 

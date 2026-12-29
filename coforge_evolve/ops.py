@@ -9,7 +9,7 @@ import subprocess
 
 from . import ops_distill, ops_grid as grid, ops_memory, ops_sft, ops_teacher
 from .domains import digest, require, slug
-from .ops_sources import load_sources
+from .ops_sources import check_notes, load_sources
 from .pack import fresh_dir, persist_once, read, write
 from .workflow import load_plan
 
@@ -23,6 +23,7 @@ def begin(a):
     require(len(slug(a.run_id)) <= 38, "use a shorter run ID")
     data = load_sources(a.sources, a.owner)
     notes = ops_memory.recall(a.memory, a.owner)
+    check_notes(data, notes)
     with fresh_dir(a.run) as tmp:
         key = grid.prepare(tmp / "baseline", a.run_id, "baseline", data["dev"], notes)
         write(tmp / "round.json", dict(owner=a.owner, run_id=a.run_id,
@@ -38,6 +39,8 @@ def _open(a):
     require(config["owner"] == slug(a.owner), "different personal memory owner")
     data = load_sources(Path(config["sources"]), a.owner)
     require(config["sources_digest"] == digest(data["sources"]), "sources changed after freeze")
+    fast = a.run / "fast/manifest.json"
+    check_notes(data, config["old"] + ([read(fast)["note"]] if fast.exists() else []))
     return config, data
 
 
@@ -57,6 +60,10 @@ def evaluate(a):
         manifest = read(a.run / "post/manifest.json")
         receipt = ops_sft.candidate(a.run/"post/data", a.training_run, manifest["data_digest"])
         training = digest(receipt)
+        if "route" in receipt:
+            require(a.model == "openai/" + receipt["route"]
+                    and a.model != read(a.run / "post/data/evidence.json")["student"]["model"],
+                    "use the unique Spark adapter route from spark serve")
         require(a.weights == receipt["adapter_sha256"], "expected the deployed adapter digest")
     else:
         require(a.training_run is None, "only post uses a training run")
@@ -90,6 +97,14 @@ def evaluate(a):
     require(a.approved_digest == approval and (a.framework / "run.py").is_file(), "review group and runner")
     require(os.environ.get("OPENAI_BASE_URL") and os.environ.get("OPENAI_API_KEY"),
             "configure the approved evaluation gateway before executing")
+    if training:
+        if "route" in receipt and any(not (folder / "control/screen.intent.json").exists()
+                                      for folder, _, _ in execution):
+            grid.check_route(receipt["route"])
+        path = a.run / "post/training.json"
+        record = dict(path=str(a.training_run.resolve()), receipt_digest=training)
+        persist_once(path, record)
+        require(read(path) == record, "changed post-training candidate")
     for folder, cmd, proof in execution:
         marker = folder / "control/screen.intent.json"
         if marker.exists():
@@ -164,6 +179,7 @@ def reflect(a):
                                        teacher_reply=a.teacher_reply)
     if not note:
         return dict(summary, action=action)
+    check_notes(data, [note])
     require(not any(n["cell"] == target and n["text"] == note["text"] for n in cfg["old"]),
             "duplicate active experience")
     old, new = cfg["old"], cfg["old"] + [note]
@@ -259,9 +275,15 @@ def check(a):
     note, runs = _evidence(a.run, cfg, data, post=True)
     target = note["cell"]
     evidence, _ = ops_sft._review(a.run/"post/data")
-    require(read(a.run/"post/manifest.json")["data_digest"] == digest(evidence) and
-            all(evidence[p + "_digest"] == digest(runs[p]) for p in _BEFORE)
-            and runs["post-off"]["contract"]["training_digest"], "unverified training lineage")
+    record = read(a.run / "post/training.json")
+    receipt = ops_sft.candidate(a.run / "post/data", Path(record["path"]), digest(evidence))
+    post = runs["post-off"]["contract"]
+    require(read(a.run/"post/manifest.json")["data_digest"] == digest(evidence)
+            and all(evidence[p + "_digest"] == digest(runs[p]) for p in _BEFORE)
+            and post["training_digest"] == record["receipt_digest"] == digest(receipt)
+            and post["weights"] == receipt["adapter_sha256"]
+            and ("route" not in receipt or post["model"] == "openai/" + receipt["route"]),
+            "unverified training lineage")
     rates = {k: grid.rates(runs[k]) for k in ("control", "transfer", "post-off", "post-on")}
     old, old_plus, new, new_plus = rates.values()
     improved = new[target] > old[target] and all(new[k] >= max(old_plus[k], new_plus[k]) for k in new)

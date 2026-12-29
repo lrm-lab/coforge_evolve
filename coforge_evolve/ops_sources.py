@@ -10,7 +10,7 @@ from .domains import Case, digest, require, slug, validate
 
 _CASES = ("dev", "transfer", "train")
 _SECRET = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+[\w.+/=-]{8,}|"
+    r"\bmars_[a-zA-Z0-9_-]{43}|-----BEGIN [A-Z ]*PRIVATE KEY-----|\bBearer\s+[\w.+/=-]{8,}|"
     r"\b(?:sk-|ghp_|github_pat_|hf_|sfp_)[\w-]{12,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|"
     r"""\b[a-z][\w+.-]*://[^/\s"'?#@]+@|"""
     r"(?:\b|_)(?:api[_-]?key|password|access[_-]?token|authorization|coforge_agent_context|"
@@ -39,6 +39,48 @@ def require_clean(value):
     # serializing embedded JSON or log lines escapes their quotes and line breaks.
     inspect(json.dumps(value, ensure_ascii=False, allow_nan=False))
     inspect(value)
+
+
+def protected_inputs(cases):
+    signatures = set()
+    for case in cases:
+        signatures.update((case.inputs_digest,
+                           digest({f"/app/inputs/{k}.json": v for k, v in case.inputs.items()})))
+        signatures.update(digest(v) for v in case.inputs.values() if isinstance(v, (dict, list)) and v)
+    return signatures
+
+
+def check_observations(text, protected):
+    """Detect copied input files in prose, nested objects and JSON-encoded strings."""
+    decoder = json.JSONDecoder()
+    queue = [text]
+    while queue:
+        node = queue.pop()
+        if isinstance(node, (dict, list)):
+            require(digest(node) not in protected, "evaluation inputs or answers in development material")
+            queue.extend(node.values() if isinstance(node, dict) else node)
+        elif isinstance(node, str):
+            end = 0
+            for match in re.finditer(r"[\[{]", node):
+                if match.start() < end:
+                    continue
+                try:
+                    data, end = decoder.raw_decode(node, match.start())
+                except json.JSONDecodeError:
+                    continue
+                queue.append(data)
+
+
+def check_notes(data, notes):
+    """Apply the split boundary before feedback reaches a teacher or a task."""
+    if not notes:
+        return
+    cases = data["dev"] + data["transfer"]
+    prompts = {" ".join(c.instruction.split()) for c in cases}
+    protected = protected_inputs(cases) | {digest(c.expected) for c in cases}
+    for note in notes:
+        require(" ".join(note["text"].split()) not in prompts, "evaluation prompt in memory")
+        check_observations(note["text"], protected)
 
 
 def _json(text):
@@ -193,4 +235,5 @@ def load_sources(folder: Path, owner: str) -> dict:
     for kind in ("transfer", "train"):
         if result[kind]:
             validate(result[kind])
+    check_notes(result, result["notes"])
     return result

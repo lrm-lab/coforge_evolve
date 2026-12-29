@@ -10,7 +10,7 @@
 | Harbor、Pi、LRM Eval | Docker 内跑独立 trial，复用任务格式、判分、ATIF 和回执。每道题四次，按独立事件对统计 |
 | 业务 Agent、Diagnosis | 固定权重先跑网格，在最弱格查看失败现象和授权的人类反馈，提出一条通用经验 |
 | 教师、Generator、Verifier | 审核或拒绝经验，复测检查迁移和退步。通过后再设计新训练问题，程序独立验数值标签 |
-| 个人记忆、训练器 | 本地按角色保存。可与 CoForge 个人记忆逐条交换。需要内化时用 LlamaFactory 做 LoRA SFT |
+| 个人记忆、训练器 | 本地按角色保存。可与 CoForge 个人记忆逐条交换。内化时可用 [Spark + TRL](spark.md) 或单机 LlamaFactory |
 
 群里可以这样交代任务。只把角色可见的任务编号和汇总发到群里。
 
@@ -42,7 +42,7 @@ python3 -m unittest tests.test_ops tests.test_ops_sources tests.test_ops_memory 
 | fast | 开发题加新经验，迁移题用旧记忆和加新经验各跑一次 | 144 |
 | post | 新模型在同批迁移题上，分别撤掉和附加目标经验 | 96 |
 
-训练、复盘和网关费用另算。使用独立授权的执行机，按 [Qwen 模型卡](https://huggingface.co/Qwen/Qwen3.5-4B) 启动已有的 vLLM。以下仅为单卡示例，先准备已核验的本地底座快照，给模型服务设置鉴权和受限网络。内部 IP 必须能被 Harbor 的 Docker 网络访问。首轮从 4B 开始，后续可按新实验切换 9B 或 35B-A3B。长上下文和并发按实际峰值调节。
+训练、复盘和网关费用另算。使用独立授权的执行机，按 [Qwen 模型卡](https://huggingface.co/Qwen/Qwen3.5-4B) 启动已有的 vLLM。以下仅为单卡示例，先准备已核验的本地底座快照，给模型服务设置鉴权和受限网络。内部 IP 必须能被 Harbor 的 Docker 网络访问。首轮从 4B 开始，后续按新实验直接切换 35B-A3B。长上下文和并发按实际峰值调节。
 
 ```bash
 vllm serve "$LOCAL_4B_SNAPSHOT" --served-model-name Qwen/Qwen3.5-4B \
@@ -109,7 +109,7 @@ python3 -m coforge_evolve.ops distill "$RUN" --owner "$OWNER" --guided \
   --min-memories 5 --experience-count 3 --pairs 12
 ```
 
-只导出目标格 train、examples 和新合成样本，首版训练单轮判断。它不会将 MEMORY.md、教师评论、开发失败轨迹或迁移题直接用作标签。程序不能发现所有语义近重复，Verifier 还须核查来源、标签、版权、难度与泄漏。完成独立审核后走 [单机 LoRA SFT](ops-sft.md)。这是独立的 SFT 候选流程，原有 GRPO 实验仍使用各自的 A/B 准入规则。
+只导出目标格 train、examples 和新合成样本，首版训练单轮判断。它不会将 MEMORY.md、教师评论、开发失败轨迹或迁移题直接用作标签。程序不能发现所有语义近重复，Verifier 还须核查来源、标签、版权、难度与泄漏。完成独立审核后选择 [Spark 上的 TRL 训练](spark.md) 或 [单机 LlamaFactory LoRA SFT](ops-sft.md)。使用 Spark 时从 baseline 开始就用 spark snapshot 生成的权重摘要，下面的训练命令仅适用于 LlamaFactory。这是独立的 SFT 候选流程，原有 GRPO 实验仍使用各自的 A/B 准入规则。
 
 ```bash
 OUT=runs/adapter-01

@@ -4,17 +4,6 @@
 
 当前为 Python 3.11+ 技术预览。离线部分只用标准库。CoForge、Polar、LRM Eval、模型服务与 GPU 均为可选外部依赖，离线自测无需配置账号。
 
-## 运维 Agent 先学经验，再做微调
-
-从 [运维操作手册](docs/ops.md) 开始。准备一个[脱敏输入目录](docs/ops-sources.md)，用 LRM Eval、Harbor 和 Pi 找出薄弱格。学生先复盘，教师纠错。只有开发题和独立迁移题都见到收益、其他格未退步，经验才能进入[角色个人记忆](docs/ops-memory.md)。后续轮次沿用同一个人库，积累到设定数量后再合成样本，走 [LoRA SFT](docs/ops-sft.md) 和撤掉经验的对照复测。
-
-```bash
-python3 -m coforge_evolve.ops init runs/ops-01 --owner ops-1 --sources examples/ops \
-  --memory runs/private-ops --run-id ops-01
-```
-
-这条命令只在本地准备 3 格、12 道合成开发题，覆盖实验监控、磁盘空间和补丁复核。默认学生为 Qwen3.5-4B。真实评测、个人记忆同步、训练分开执行。首版只做只读判断和单轮回答训练，不操作生产机器。
-
 ## 在 CoForge 群里启动
 
 新建项目群，先选一位能派单的普通 Agent。把下面的 @research 换成它的账号，直接发到群里。
@@ -33,6 +22,19 @@ python3 -m coforge_evolve.ops init runs/ops-01 --owner ops-1 --sources examples/
 ### 只有 Master 有 GPU 权限
 
 默认 `--gpu-owner Master`。Runner 在 CPU 端核对计划，Master 使用自己持有的凭据提交作业，Runner 独立复核报告。也支持启动时明确指定 `--gpu-owner Runner`。执行前仍需独立验题和预算授权。见[真实评测与 GPU 交接](docs/team.md#真实评测反馈与纠偏)。
+
+## 运维 Agent 先学经验，再做微调
+
+从 [运维操作手册](docs/ops.md) 开始。准备一个[脱敏输入目录](docs/ops-sources.md)，用 LRM Eval、Harbor 和 Pi 找出薄弱格。学生先复盘，教师纠错。只有开发题和独立迁移题都见到收益、其他格未退步，经验才能进入[角色个人记忆](docs/ops-memory.md)。后续轮次沿用同一个人库，积累到设定数量后再合成样本，走 [LoRA SFT](docs/ops-sft.md) 和撤掉经验的对照复测。
+
+```bash
+python3 -m coforge_evolve.ops init runs/ops-01 --owner ops-1 --sources examples/ops \
+  --memory runs/private-ops --run-id ops-01
+```
+
+这条命令只在本地准备 3 格、12 道合成开发题，覆盖实验监控、磁盘空间和补丁复核。默认学生为 Qwen3.5-4B。真实评测、个人记忆同步、训练分开执行。样例只做只读判断，不操作生产机器。
+
+**[DGX Spark 训练手册](docs/spark.md)** 覆盖单机至四机 TRL + PEFT 监督微调、OpenEnv + Harbor 在线 GRPO、静态 vLLM 复测、独立盲评和本地候选回滚。先验证 4B，再单独建立 35B-A3B 基线。GRPO 使用单训练进程和外部推理服务。GB10 和四机通信需现场验收。可选的 [MARS 个人经验交换](docs/ops-mars.md) 仅面向独立 Agent Space。
 
 ## 开发者离线自测
 
