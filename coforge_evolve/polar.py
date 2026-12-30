@@ -134,6 +134,15 @@ def _protocol(item):
         settings=receipt_protocol(item, metadata, agent, agent.get("config") or {}))
 
 
+def _settings_digest(items):
+    # Keep task identity in rendered_sha256. Cross-pack comparisons need settings only.
+    settings = [{k: v for k, v in _protocol(item).items() if k not in {"task", "instruction"}}
+                for item in items]
+    fingerprints = {digest(s) for s in settings}
+    _check(len(fingerprints) == 1, "mixed Polar evaluation settings")
+    return fingerprints.pop()
+
+
 def _collect(args, folder, item, task_id):
     marker, output = folder / (task_id + ".intent.json"), folder / (task_id + ".result.json")
     intent = dict(task_id=task_id, url=args.url, num_samples=item["num_samples"],
@@ -217,10 +226,13 @@ def main(argv=None):
         index = folder / "batch.json"
         if args.execute:
             batch["rendered_sha256"] = digest([_protocol(item) for item in items])
+            if (control / "ops.json").exists():
+                batch["settings_sha256"] = _settings_digest(items)
             persist_once(index, batch)
         saved = json.loads(index.read_text(encoding="utf-8"))
         if args.poll_only:  # Polling does not render requests, including for pre-fingerprint batches.
             saved.pop("rendered_sha256", None)
+            saved.pop("settings_sha256", None)
         _check(saved == batch, "use the original URL, task selection and runtime for this run")
         for path, item in zip(paths, items):
             task_id = args.run_id + "-" + path.stem

@@ -34,7 +34,12 @@ def polar_rows(root, batch, receipts):
     _, plan = load_plan(root)
     folder = root / "control" / "polar" / slug(batch)
     index = folder / "batch.json"
-    rendered = read(index).get("rendered_sha256") if index.is_file() else None
+    batch_meta = read(index) if index.is_file() else {}
+    rendered = batch_meta.get("rendered_sha256")
+    settings = batch_meta.get("settings_sha256")
+    if (root / "control/ops.json").exists():
+        require(rendered and settings and re.fullmatch(r"[a-f0-9]{64}", settings),
+                "missing recovery evaluation settings")
     require(rendered is None or re.fullmatch(r"[a-f0-9]{64}", rendered), "invalid Polar protocol")
     proofs = {}
     for line in receipts.read_text(encoding="utf-8").splitlines():
@@ -71,5 +76,6 @@ def polar_rows(root, batch, receipts):
             yield dict(task=key, session_id=sid, repeat=i, source="polar", harness="pi",
                        version=proof.get("pi_version"), policy=proof.get("policy"),
                        evaluation_protocol=dict(receipt_protocol(proof), rendered_sha256=rendered),
-                       reward=reward, verified=verified)
+                       comparison_protocol=dict(receipt_protocol(proof), settings_sha256=settings),
+                       checkpoint=proof.get("checkpoint"), reward=reward, verified=verified)
     require(not proofs, "unmatched receipts")

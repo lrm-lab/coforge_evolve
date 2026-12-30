@@ -3,7 +3,7 @@ import json
 import re
 
 from .coforge import _call, _response, _CHANNEL, _HANDLE
-from .domains import require, slug
+from .domains import digest, require, slug
 
 ROLES = ("Diagnosis", "Generator", "Verifier", "Runner")
 ACTIONS = {
@@ -86,6 +86,8 @@ def create(s, brief, uncertain):
     else:
         args = ["create", "--target", channel, "--message-id", s["message_id"], "--title", name,
                 "--description", description(brief), "--status", stage, "--assignee", s["owners"][role]]
+        if "topology" in s:
+            args.extend(["--project", s["topology"]["project"]])
         if not root:
             args.extend(["--alongside", "--parent", str(s["parent"])])
             if brief.get("previous"):
@@ -106,6 +108,8 @@ def checked(s, n, role):
     row = fetch(s["target"], n)
     ids = {handle: s["ids"]["agents"][r] for r, handle in s["owners"].items()}
     require(row["conversationId"] == s["ids"]["channel"], "wrong channel id")
+    if "topology" in s:
+        require((row.get("project") or {}).get("id") == s["ids"]["project"], "wrong project")
     name = title(s["run_id"] if role == "Master" else s["ticket"], role)
     return verify(row, s["owners"][role], s["owners"]["Master"], name, ids=ids)
 
@@ -140,6 +144,9 @@ def receipt_ok(brief, receipt):
     if kind == "reported":
         fields.add("report_digest")
         require(re.fullmatch("[a-f0-9]{64}", receipt["report_digest"]), "invalid report hash")
+    if "stream" in brief and kind not in ("blocked", "rejected"):
+        fields.add("stream_tasks")
+        require(isinstance(receipt.get("stream_tasks"), dict), "missing work and review tasks")
     require(fields == set(receipt), "unexpected receipt fields")
 
 
@@ -156,6 +163,9 @@ def work_item(target, n, actor):
     root = fetch(target, brief["parent"])
     verify(root, master, master, title(brief["run_id"], "Master"))
     gate = parse(root)
+    if "stream" in brief or "stream_digest" in gate:
+        require("stream" in brief and digest(brief["stream"]) == gate.get("stream_digest"),
+                "stream differs from the project coordinator assignment")
     verify_history(target, root, master)
     verify_history(target, row, actor, done=row["status"] == "done")
     require(root["status"] == "in_progress" and gate["phase"] == "active"

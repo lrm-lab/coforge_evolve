@@ -70,7 +70,9 @@ class WorkflowTests(unittest.TestCase):
         app = self.work/"app"
         shutil.copytree(pack/"environment/inputs", app/"inputs")
         self.assertNotIn("key.json", [p.name for p in (pack/"environment").rglob("*")])
-        self.assertEqual(tomllib.loads((pack/"task.toml").read_text())["task"]["name"], task)
+        config = tomllib.loads((pack / "task.toml").read_text())
+        self.assertNotIn("task", config)
+        self.assertEqual(pack.name, task)
         logs = self.work/"logs"
         for value, expected in [(None,0), ({"contact":"bad"},0), (read(pack/"tests/key.json"),1)]:
             if value:

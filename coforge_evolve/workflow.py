@@ -1,5 +1,9 @@
 """Deterministic gates around the five roles. No model or hidden-test access."""
 
+from dataclasses import replace as replace_case
+import secrets
+
+from . import ops
 from .coforge import build_tasks
 from .domains import Case, digest, probe_counts, require, slug, solve, temporal, validate
 from .feedback import PAIR_METRIC, analyze, development_trial
@@ -7,13 +11,27 @@ from .pack import export, fresh_dir, read, tree_hash, write
 from .recipes import TRAIN, allocation, development_inputs, materialize
 
 
-def initialize(dest, run_id, goal, *, domain=None, cases_path=None, seed=42, cap=48):
+def initialize(dest, run_id, goal, *, domain=None, cases_path=None, seed=None, cap=48,
+               split="dev", per_cell=2, variant=False):
+    if seed is None:
+        seed = secrets.randbits(128) if split == "blind" else 42
     roles = build_tasks(goal, slug(run_id))
     require(len(run_id) <= 50, "run_id too long for split names")
-    require(not (domain and cases_path), "choose a domain or a case file")
+    require(domain == "ops" or (split == "dev" and per_cell == 2 and not variant),
+            "split, per-cell and variant require ops")
+    require(domain == "ops" or not (domain and cases_path), "choose a domain or a case file")
     require(0 < cap <= 100_000, "invalid session budget")
     stats = None
-    if cases_path is not None:
+    if domain == "ops":
+        require(split in ("dev", "train", "blind"), "unknown split")
+        if cases_path is not None:
+            require(per_cell == 2, "imported cases define their own size")
+            cases = ops.audit([Case(**row) for row in read(cases_path)])
+            if variant:
+                cases = ops.audit([replace_case(c, inputs=ops.perturb(c.inputs)) for c in cases])
+        else:
+            cases = ops.generate(seed, split, per_cell, variant=variant)
+    elif cases_path is not None:
         domain = "json-pairs"
         cases = validate([Case(**row) for row in read(cases_path)])
     elif domain == "temporal":
@@ -30,10 +48,18 @@ def initialize(dest, run_id, goal, *, domain=None, cases_path=None, seed=42, cap
                 planned_sessions=sessions, session_cap=cap, shortcut_passes=stats,
                 phase="AWAITING_REVIEW" if cases else "NEED_DOMAIN",
                 training_authorized=False)
+    if domain == "ops":
+        require(not variant or split == "dev", "perturbations are development-only")
+        spec.update(split=split, variant=variant)
+        if split == "blind":
+            spec["phase"] = "BLIND_ONLY"
     with fresh_dir(dest) as out:
         write(out / "tasks.json", roles)
         if cases:
-            plan = export(out, cases, run_id)
+            plan = export(out, cases, run_id, ops=domain == "ops",
+                          split="blind" if split == "blind" else "train")
+            if domain == "ops":
+                ops.register(out, spec, cases)
             spec["plan_digest"] = snapshot(out, plan)
         write(out / "project.json", spec)
     return spec
@@ -41,12 +67,25 @@ def initialize(dest, run_id, goal, *, domain=None, cases_path=None, seed=42, cap
 
 def snapshot(root, plan):
     paths = ["public", "control/harbor", "control/tests", "control/polar_templates"]
-    return digest([plan, *(tree_hash(root / name) for name in paths)])
+    items = [plan, *(tree_hash(root / name) for name in paths)]
+    if (root / "control/ops.json").exists():
+        items.extend([read(root / "control/ops.json"), read(root / "control/cases.json")])
+    return digest(items)
 
 
-def load_plan(root):
+def load_plan(root, *, allow_blind=False):
     spec = read(root / "project.json")
-    require(spec["phase"] == "AWAITING_REVIEW", "select a domain or supply pairs first")
+    manifest = root / "control/ops.json"
+    if spec["domain"] == "ops" or manifest.exists():
+        meta = read(manifest)
+        require(spec["domain"] == "ops" and all(spec[k] == meta[k] for k in ("split", "variant")),
+                "recovery metadata changed")
+        if meta["split"] == "blind":
+            require(allow_blind and spec["phase"] == "BLIND_ONLY", "blind pack reserved for comparison")
+        else:
+            require(spec["phase"] == "AWAITING_REVIEW", "invalid development phase")
+    else:
+        require(spec["phase"] == "AWAITING_REVIEW", "select a domain or supply pairs first")
     plan = read(root / "control/plan.json")
     require(snapshot(root, plan) == spec["plan_digest"], "changed plan or task files")
     require(sum(p["repeats"] for p in plan) == spec["planned_sessions"] <= spec["session_cap"],
@@ -65,6 +104,9 @@ def _public_inputs(root, entry):
 
 def mock_rows(root, rule="previous"):
     spec, plan = load_plan(root)
+    if spec["domain"] == "ops":
+        yield from ops.simulate(root, plan, rule)
+        return
     require(spec["domain"] == "temporal", "mock uses the temporal domain only")
     for p in plan:
         inputs = _public_inputs(root, p)
@@ -93,7 +135,8 @@ def _review(spec, plan, rows, *, parent=None, protocol=None):
     expected = {(p["task"], i): p for p in plan for i in range(1, p["repeats"] + 1)}
     profiles, sessions, seen = set(), set(), set()
     scores = {}
-    checkpoints, protocols = set(), set()
+    severe = set()
+    checkpoints, protocols, settings = set(), set(), set()
     for row in rows:
         key = (row["task"], row["repeat"])
         require(type(key[1]) is int and key in expected and key not in seen, "unexpected/duplicate attempt")
@@ -106,15 +149,25 @@ def _review(spec, plan, rows, *, parent=None, protocol=None):
             profiles.add(profile)
             checkpoints.add(digest(row.get("checkpoint")))
             protocols.add(digest(row.get("evaluation_protocol")))
+            if spec["domain"] == "ops":
+                settings.add(digest(row.get("comparison_protocol", row.get("evaluation_protocol"))))
         r = row.get("reward")
         if (row.get("verified") is True and type(r) in (int, float) and r in (0, 1)
                 and all(isinstance(x, str) and x.strip() for x in profile)):
             scores[key] = int(r)
+            if spec["domain"] == "ops":
+                require(type(row.get("severe")) is bool and not (r and row["severe"]),
+                        "missing or inconsistent recovery evidence")
+                if row["severe"]:
+                    severe.add(key)
     require(len(profiles) <= 1 and len(checkpoints) <= 1, "mixed runs, policies or harness versions")
-    require(len(protocols) <= 1, "mixed evaluation protocols")
+    require(len(protocols) <= 1 and len(settings) <= 1, "mixed evaluation protocols")
     result = dict(run_id=spec["run_id"], plan_digest=spec["plan_digest"],
                   planned=len(expected), valid=len(scores), missing=len(expected)-len(seen),
                   invalid=len(seen)-len(scores), training_authorized=False)
+    if spec["domain"] == "ops":
+        result["routing"], lanes = ops.screening(plan, scores, severe)
+        result["severe"] = len(severe)
     if len(scores) != len(expected):
         return dict(result, decision="REPAIR_EVIDENCE"), None
     source, policy, harness, version = profiles.pop()
@@ -126,6 +179,9 @@ def _review(spec, plan, rows, *, parent=None, protocol=None):
             for p in plan}
     trial, previous = development_trial(spec, plan, result, wins, sessions, parent, protocol)
     trial["checkpoint_digest"] = result["checkpoint_digest"]
+    if spec["domain"] == "ops":
+        result["settings_digest"] = settings.pop()
+        trial["lanes"] = lanes
     cells, slices = analyze(plan, wins, previous)
     weakest = min(cells, key=lambda k: cells[k]["pair_rate"])
     result.update(passed=sum(scores.values()), cells=cells, slices=slices, weakest=weakest,
@@ -154,12 +210,19 @@ def _export_arms(out, spec, plan, report, arms):
             known_inputs |= inputs
         name = f'{spec["run_id"][:34]}-{digest([x.task for x in items])[:12]}-{folder}'
         report["lrm_datasets"][folder] = name + "-train"
-        export(out / folder, items, name, screening=False)
+        export(out / folder, items, name, screening=False, ops=spec["domain"] == "ops")
         report["arm_digests"][folder] = tree_hash(out / folder / "control/harbor")
         report["tasks_per_pack"] = len(items)
 
 
 def _propose_arms(spec, plan, report, pairs, strategy, replace, pool):
+    if report.get("severe"):
+        report["decision"] = "REPAIR_EVIDENCE"
+        return {}
+    if spec["domain"] == "ops" and (spec["split"] == "train" or spec["variant"]):
+        require(pool is None, "screen training candidates separately from development")
+        report["proposal"] = "screen_only"
+        return {}
     require(strategy in {"paired", "rebalance"}, "unknown strategy")
     require(strategy == "rebalance" or (replace is None and pool is None),
             "pool and replacement cap require --strategy rebalance")
@@ -175,6 +238,8 @@ def _propose_arms(spec, plan, report, pairs, strategy, replace, pool):
                 return {}
             report["proposal"] = "rebalance_ab"
             seed = digest([spec["seed"], spec["run_id"], spec["plan_digest"]])
+            if spec["domain"] == "ops":
+                return materialize(recipe, seed, plan, pool, screening=report)
             return materialize(recipe, seed, plan, pool)
         if report["decision"] == TRAIN:
             report["proposal"] = "hold"
@@ -201,6 +266,11 @@ def propose(root, rows, dest, *, pairs=6, strategy="paired", parent=None, replac
     report.update(source_domain=spec["domain"], strategy=strategy)
     with fresh_dir(dest) as out:
         if trial is not None:
+            if pool and spec["domain"] == "ops":
+                candidate_pool = read(pool)
+                require(set(trial["session_hashes"]).isdisjoint(candidate_pool["session_hashes"]),
+                        "development sessions reused for training screening")
+                report["screening_digest"] = digest(candidate_pool)
             arms = _propose_arms(spec, plan, report, pairs, strategy, replace, pool)
             if arms:
                 _export_arms(out, spec, plan, report, arms)

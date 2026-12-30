@@ -2,6 +2,7 @@
 import json
 from collections import defaultdict
 from pathlib import Path
+import re
 import sys
 
 from .domains import digest, require
@@ -78,14 +79,26 @@ def screen_command(root, framework, model, pi_version):
             "--output", str(folder/"batches")]
 
 
-def training_command(framework, trl, server, vllm, model, split, output, steps, sandbox, n_tasks):
+def training_command(framework, trl, server, vllm, model, split, output, steps, sandbox, n_tasks, *,
+                     lora_r=0, lora_alpha=None, lora_target_modules=None):
     require(0 < steps <= 100_000, "invalid training steps")
     require(type(n_tasks) is int and 0 < n_tasks <= 2000, "invalid task count")
     require(Path(split).is_absolute() and Path(split).name == "train",
             "expected an absolute training directory from the proposal")
+    require(type(lora_r) is int and 0 <= lora_r <= 4096, "invalid LoRA rank")
+    adapter = []
+    if lora_r:
+        alpha = lora_alpha if lora_alpha is not None else 2 * lora_r
+        targets = lora_target_modules if lora_target_modules is not None else "all-linear"
+        require(type(alpha) is int and alpha > 0, "invalid LoRA alpha")
+        require(targets == "all-linear" or re.fullmatch(r"[A-Za-z0-9_.]+(,[A-Za-z0-9_.]+)*", targets),
+                "invalid LoRA target modules")
+        adapter = ["--lora-r", str(lora_r), "--lora-alpha", str(alpha), "--lora-target-modules", targets]
+    else:
+        require(lora_alpha is None and lora_target_modules is None, "adapter settings require positive rank")
     return [sys.executable, str(framework.resolve()/"train.py"), "--backend", "trl",
             "--trl-root", str(trl.resolve()), "--", "--server", server, "--vllm-url", vllm,
             "--model", model, "--split", split, "--harness", "pi", "--num-generations", "4",
             "--sandbox", sandbox, "--max-concurrent-rollouts", "1", "--n-tasks", str(n_tasks),
             "--max-staleness", "0", "--save-steps", str(steps), "--max-steps", str(steps),
-            "--output-dir", str(output.resolve())]
+            *adapter, "--output-dir", str(output.resolve())]

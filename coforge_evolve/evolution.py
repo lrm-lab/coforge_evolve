@@ -110,6 +110,9 @@ def decide(diagnosis: dict, history: list[dict], max_rounds: int) -> dict:
     def result(action, strategy, reason, plan):
         return dict(out, action=action, strategy=strategy, reason=reason, plan=plan)
 
+    if isinstance(diagnosis, dict) and diagnosis.get("severe", 0):
+        return result("repair", "audit", "检测到被拒绝的运维写操作",
+                      "复核越权、重复提交和接管事件，重新验证后再训练。")
     try:
         out.update(_inspect(diagnosis))
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
@@ -128,6 +131,9 @@ def decide(diagnosis: dict, history: list[dict], max_rounds: int) -> dict:
         return result("stop", "saturated", "当前筛查全部通过",
                       "保留回归题，另用新来源验证扰动和捷径，暂不扩大合成。")
     if signal == TRAIN:
+        if diagnosis.get("source_domain") == "ops" and diagnosis.get("strategy") != "rebalance":
+            return result("repair", "need_training_pool", "需要独立筛查的运维训练题",
+                          "复用开发评测回执，以 rebalance 策略和独立训练池生成方案。")
         if diagnosis.get("strategy") == "rebalance":
             recipe = diagnosis["recipe"]
             if "hold" in recipe:

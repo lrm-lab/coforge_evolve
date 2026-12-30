@@ -13,6 +13,9 @@ def verify_pack(brief, pack):
     spec, _ = load_plan(pack)
     require(spec["run_id"] == brief["ticket"] and spec["goal"] == brief["goal"],
             "wrong ticket or objective in pack")
+    if "domain" in brief or spec["domain"] == "ops":
+        require(brief.get("domain") == spec["domain"] and spec.get("split", "dev") == "dev",
+                "wrong domain or development split")
     if "plan_digest" in brief:
         require(spec["plan_digest"] == brief["plan_digest"]
                 and spec["planned_sessions"] == brief["sessions"], "unapproved pack or cost")

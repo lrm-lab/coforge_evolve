@@ -136,6 +136,8 @@ python3 -m coforge_evolve train runs/review --arm b --framework "$LRM" \
   --model "$TRAIN_MODEL" --sandbox docker --steps 1 --output runs/b-smoke
 ```
 
+   运维域在预览和执行时都加 `--lora-r`，全参用 0，适配器可选 `--lora-r 16 --lora-alpha 32 --lora-target-modules all-linear`。默认 alpha 为两倍秩，目标模块为 all-linear，也可填用逗号分隔的模块名。运维训练执行前必须通过 TRL 固定版本检查。核对 binding 的 trl_revision、lora_r 和已启用的适配器参数。服务端需支持动态加载，最大秩需覆盖训练秩，最大适配器数在当前零滞后设置下至少为 2。重载后核对服务端实际策略版本。
+
 4. 由执行端根据真实部署独立出具 JSON 登记回执。顶层字段与预览的 `binding` 逐项匹配，另加一个 `runtime` 对象。它必须包含以下四项，值均为 64 位小写十六进制 SHA-256。预览输出不能充当部署证明。
 
    | runtime 字段 | 执行端核实的对象 |
