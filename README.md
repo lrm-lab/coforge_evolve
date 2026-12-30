@@ -4,6 +4,12 @@
 
 当前为 Python 3.11+ 技术预览。离线部分只用标准库。CoForge、Polar、LRM Eval、模型服务与 GPU 均为可选外部依赖，离线自测无需配置账号。
 
+## 运维模型和多群协作
+
+运行 `python3 -m coforge_evolve demo runs/wait --domain ops`，观察只会等待的规则在哪些题对上失败。运行 `python3 -m coforge_evolve.team plan --owners examples/ops-team.json`，查看总管、四位主管和各组执行与复核人员的分工。两条命令均可离线执行。
+
+[运维实验指南](docs/ops.md)包含单群与多群配置、反事实合成与独立纠错、Harbor 状态验收、训练筛选和盲评。旧题包若包含无组织前缀的 `[task].name`，请用当前版本重新导出到新目录，重新验题并登记摘要，保留原记录。
+
 ## 在 CoForge 群里启动
 
 新建项目群，先选一位能派单的普通 Agent。把下面的 @research 换成它的账号，直接发到群里。

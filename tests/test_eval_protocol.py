@@ -20,9 +20,9 @@ class ProtocolTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.work = Path(tmp.name)
 
-    def polar_protocol(self, batch, *, image="0", network="private", temperature=0.2):
+    def polar_protocol(self, batch, *, image="0", network="private", temperature=0.2, ops_seed=None):
         root = self.work / batch
-        initialize(root, batch, "test", domain="temporal")
+        initialize(root, batch, "test", domain="temporal" if ops_seed is None else "ops", seed=ops_seed)
         task = min(load_plan(root)[1], key=lambda entry: entry["task"])
         key = batch + "-" + task["task"]
         session = dict(task_id=key, session_id="s", status="COMPLETED",
@@ -42,7 +42,16 @@ class ProtocolTests(unittest.TestCase):
         path.write_text(json.dumps(proof))
         row = list(polar_rows(root, batch, path))[0]
         self.assertTrue(row["verified"])
+        if ops_seed is not None:
+            return row["comparison_protocol"], row["evaluation_protocol"]
         return row["evaluation_protocol"]
+
+    def test_ops_polar_settings_independent_of_task_identity(self):
+        first, full = self.polar_protocol("dev", ops_seed=1)
+        second, different = self.polar_protocol("train", ops_seed=2)
+        self.assertNotEqual(full, different)
+        self.assertEqual(first, second)
+        self.assertNotEqual(first, self.polar_protocol("new", image="2", ops_seed=1)[0])
 
     def test_polar_tracks_settings_across_runs(self):
         first = self.polar_protocol("first")

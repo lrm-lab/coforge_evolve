@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-from . import board, bootstrap, comms
+from . import board, bootstrap, comms, project, stream
 from .domains import digest, require
 from .execution import verify_pack, request_gpu, reserve
 from .feedback import is_simulation
@@ -46,7 +46,7 @@ def rehearse(target, n, pack, out):
     return propose(pack, mock_rows(pack), out)
 
 
-def deliver(target, n, outcome, ref, summary, *, pack=None, diagnosis=None):
+def deliver(target, n, outcome, ref, summary, *, pack=None, diagnosis=None, stream_state=None):
     actor = bootstrap.identity()
     row, brief = board.work_item(target, n, actor)
     require(row["status"] == "in_progress", "claim first. If already done, ask Master to tick")
@@ -68,6 +68,10 @@ def deliver(target, n, outcome, ref, summary, *, pack=None, diagnosis=None):
             gate = board.parse(board.fetch(target, brief["parent"]))
             require(gate.get("gpu_report") == {"ref": ref, "digest": receipt["report_digest"]},
                     "wait for the matching Master report")
+    if "stream" in brief and outcome not in ("blocked", "rejected"):
+        require(stream_state, "provide --stream-state with completed work and review")
+        receipt["stream_tasks"] = read(stream_state / "numbers.json")
+        stream.verify(brief, receipt["stream_tasks"], n)
     board.receipt_ok(brief, receipt)
     if "receipt" in brief:
         require(brief["receipt"] == receipt, "conflicting prior receipt")
@@ -93,6 +97,12 @@ def view(s):
 
 
 def dispatch(a):
+    if a.action == "plan":
+        return project.plan(read(a.owners))
+    if a.action == "distribute":
+        return stream.distribute(a.target, a.number, a.state, a.message_id)
+    if a.action == "finish":
+        return stream.finish(a.target, a.number, a.outcome, a.ref)
     if a.action == "take":
         return take(a.target, a.number)
     if a.action == "prepare":
@@ -103,7 +113,7 @@ def dispatch(a):
         return rehearse(a.target, a.number, a.pack, a.out)
     if a.action == "deliver":
         return deliver(a.target, a.number, a.outcome, a.ref, a.summary,
-                       pack=a.pack, diagnosis=a.diagnosis)
+                       pack=a.pack, diagnosis=a.diagnosis, stream_state=a.stream_state)
     j = Journal(a.state)
     if a.action == "status":
         return view(read(j.path))
@@ -116,11 +126,14 @@ def dispatch(a):
             if a.assemble:
                 controller.validate_start(a.run_id, a.goal, a.message_id, a.mode, a.rounds, a.budget)
                 comms.check_human(a.target, a.contact)
-                result = bootstrap.bootstrap(a.target, owners, a.state, apply=True, add_existing=True)
+                if "streams" in owners:
+                    result = project.assemble(owners, a.target, a.state, apply=True, add_existing=True)
+                else:
+                    result = bootstrap.bootstrap(a.target, owners, a.state, apply=True, add_existing=True)
                 if not result["ready"]:
                     return dict(phase="assembling", **result)
             controller.start(a.run_id, a.goal, a.target, a.message_id, owners,
-                             a.contact, a.mode, a.rounds, a.budget, a.gpu_owner)
+                             a.contact, a.mode, a.rounds, a.budget, a.gpu_owner, a.domain)
         else:
             options = {k: v for k, v in vars(a).items() if k not in ("action", "state", "apply")}
             controller.update(a.action, **options)
@@ -130,6 +143,18 @@ def dispatch(a):
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     sub = cli.add_subparsers(dest="action", required=True)
+    sub.add_parser("plan", help="preview a project team offline").add_argument("--owners", type=Path, required=True)
+    for name in ("distribute", "finish"):
+        p = sub.add_parser(name)
+        p.add_argument("--target", required=True)
+        p.add_argument("--number", type=int, required=True)
+        p.add_argument("--apply", action="store_true", required=True)
+        if name == "distribute":
+            p.add_argument("--state", type=Path, required=True)
+            p.add_argument("--message-id", required=True)
+        else:
+            p.add_argument("--ref", required=True)
+            p.add_argument("--outcome", choices=("completed", "approved", "rejected"), required=True)
     for name in ("start", "tick", "pause", "resume", "redirect", "retry", "budget", "recover",
                  "status", "reserve", "handoff", "take", "prepare", "preflight", "rehearse", "deliver"):
         p = sub.add_parser(name)
@@ -144,6 +169,7 @@ def main(argv=None):
                            help="perform authorized operations in the live CoForge channel")
         if name == "start":
             p.add_argument("--run-id", required=True)
+            p.add_argument("--domain", choices=("ops", "temporal"))
             p.add_argument("--owners", required=True, type=Path)
             p.add_argument("--assemble", action="store_true",
                            help="invite existing agents and propose missing accounts before starting")
@@ -172,6 +198,7 @@ def main(argv=None):
         if name == "rehearse":
             p.add_argument("--out", type=Path, required=True)
         if name == "deliver":
+            p.add_argument("--stream-state", type=Path)
             p.add_argument("--outcome", required=True)
             p.add_argument("--ref", required=True)
             p.add_argument("--summary", required=True)

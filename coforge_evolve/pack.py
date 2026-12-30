@@ -88,7 +88,7 @@ def script(path, body):
     path.chmod(0o755)
 
 
-def emit_harbor(dest, case, pub, private):
+def emit_harbor(dest, case, pub, private, *, ops=False, split="train"):
     # Build context is environment/ only. Never mount the complete task for Pi.
     env = dest / "environment"
     shutil.copytree(pub / "inputs", env / "inputs")
@@ -98,16 +98,18 @@ def emit_harbor(dest, case, pub, private):
     shutil.copytree(private, dest / "tests")
     solution = dest / "solution"
     solution.mkdir()
-    # Checks the scoring path only. Correctness must be verified before export.
-    shutil.copyfile(private / "key.json", solution / "reference.json")
-    script(solution / "solve.sh", "cp /solution/reference.json /app/answer.json")
+    if ops:
+        shutil.copyfile(Path(__file__).with_name("ops_oracle.py"), solution / "solve.py")
+        script(solution / "solve.sh", "python3 /solution/solve.py")
+    else:
+        # Checks the scoring path only. Correctness must be verified before export.
+        shutil.copyfile(private / "key.json", solution / "reference.json")
+        script(solution / "solve.sh", "cp /solution/reference.json /app/answer.json")
+    # Local Harbor tasks use the directory ID. A [task] name would require org/name.
     (dest / "task.toml").write_text(f'''schema_version = "1.1"
 
-[task]
-name = "{case.task}"
-
 [metadata]
-split = "train"
+split = "{split}"
 source = "coforge-evolve"
 environment = "{case.cell}"
 
@@ -125,7 +127,8 @@ gpus = 0
 ''', encoding="utf-8")
 
 
-def export(root, cases, name, *, attempts=4, screening=True):
+def export(root, cases, name, *, attempts=4, screening=True, ops=False, split="train"):
+    require(split in ("train", "blind"), "invalid Harbor split")
     slug(name)
     control = root / "control"
     harbor = control / "harbor"
@@ -137,20 +140,25 @@ def export(root, cases, name, *, attempts=4, screening=True):
         (pub / "instruction.md").write_text(case.instruction, encoding="utf-8")
         tests = control / "tests" / case.task
         write(tests / "key.json", case.expected)
-        shutil.copyfile(Path(__file__).with_name("grade.py"), tests / "grade.py")
+        if ops:
+            write(tests / "snapshot.json", case.inputs)
+        grader = "ops_grade.py" if ops else "grade.py"
+        shutil.copyfile(Path(__file__).with_name(grader), tests / "grade.py")
         script(tests / "test.sh", "python3 /tests/grade.py")
         require(score(tests / "key.json", case.expected) == 1 and
                 score(tests / "absent.json", case.expected) == 0, "verifier smoke failed")
-        emit_harbor(harbor / "train" / case.task, case, pub, tests)
+        emit_harbor(harbor / split / case.task, case, pub, tests, ops=ops, split=split)
         checksum = tree_hash(pub)
         plan.append({"task": case.task, "family": case.family, "cell": case.cell,
                      "tags": case.tags, "inputs_digest": case.inputs_digest,
                      "key_sha256": file_hash(tests / "key.json"), "task_sha256": checksum,
                      "repeats": attempts})
+        if ops:
+            plan[-1]["event"] = digest(case.inputs["request"])
         if screening:
             write(control / "polar_templates" / (case.task + ".json"),
                   template(case, attempts, checksum))
     (harbor / "harbor.toml").write_text(
-        f'[datasets.{name}-train]\nname = "{name}-train"\npath = "train"\n', encoding="utf-8")
+        f'[datasets.{name}-{split}]\nname = "{name}-{split}"\npath = "{split}"\n', encoding="utf-8")
     write(control / "plan.json", plan)
     return plan

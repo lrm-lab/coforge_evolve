@@ -1,0 +1,11 @@
+{
+  "project": "ops-evolve",
+  "hub": "#ops",
+  "master": "@ops-master",
+  "streams": {
+    "Diagnosis": {"lead": "@grid", "channel": "#ops", "workers": ["@grid-worker"], "reviewers": ["@grid-review"]},
+    "Generator": {"lead": "@synthesis", "channel": "#ops-data", "workers": ["@scenarios", "@fixtures"], "reviewers": ["@data-review"]},
+    "Verifier": {"lead": "@challenge", "channel": "#ops-check", "workers": ["@controls"], "reviewers": ["@check-review"]},
+    "Runner": {"lead": "@training", "channel": "#ops-run", "workers": ["@trainer"], "reviewers": ["@run-review"]}
+  }
+}

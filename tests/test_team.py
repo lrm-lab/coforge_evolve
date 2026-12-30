@@ -25,10 +25,11 @@ class Project(unittest.TestCase):
         self.addCleanup(patch.stopall)
         write(self.path / "owners.json", self.api.owners)
 
-    def start(self, mode="rehearsal", budget=0, assemble=False, gpu="Runner"):
+    def start(self, mode="rehearsal", budget=0, assemble=False, gpu="Runner", domain=None):
         with redirect_stdout(io.StringIO()):
             team.main(["start", "--state", str(self.path), "--run-id", "first", "--goal", "按申报日找联系人",
                        "--owners", str(self.path/"owners.json"), "--contact", "@james", "--target", "#lab",
+                       *(["--domain", domain] if domain else []),
                        "--message-id", "abcd1234", "--mode", mode, "--gpu-owner", gpu, "--budget", str(budget), "--apply", *(["--assemble"] if assemble else [])])
 
     @property
@@ -50,7 +51,7 @@ class Project(unittest.TestCase):
     def generate(self):
         brief = self.take()
         self.pack = self.path / brief["ticket"]
-        workflow.initialize(self.pack, brief["ticket"], brief["goal"], domain="temporal")
+        workflow.initialize(self.pack, brief["ticket"], brief["goal"], domain=brief.get("domain", "temporal"))
         self.deliver("generated", pack=self.pack)
         self.step()
 
@@ -205,6 +206,16 @@ class Project(unittest.TestCase):
         self.step()
         self.assertEqual(self.s["reserved"], 0)
         self.assertEqual(len(self.api.tasks), 5)
+
+    def test_ops_rehearsal_reconstructed_by_master(self):
+        self.start(domain="ops")
+        self.until_runner()
+        self.assertEqual(self.report()["passed"], 16)
+        self.step()
+        self.assertEqual(self.s["phase"], "stopped")
+        self.assertEqual(self.s["decision"]["strategy"], "simulation")
+        self.assertFalse(self.s["training_authorized"])
+        self.assertTrue(all(t["status"] == "done" for t in self.api.tasks.values()))
 
     def test_pause_resume_then_different_direction(self):
         self.start()

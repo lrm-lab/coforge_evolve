@@ -7,6 +7,7 @@ import re
 
 from .domains import Case, digest, require, temporal, validate
 from .pack import read
+from .ops import check_training_pool
 
 TRAIN = "REVIEW_TRAINING_HYPOTHESIS"
 STABLE = "CHECK_SATURATION"
@@ -60,8 +61,10 @@ def development_inputs(plan):
     return set(hashes)
 
 
-def _pool(path, plan):
-    cases = validate([Case(**r) for r in read(path)])
+def _pool(path, plan, screening=None):
+    data = read(path)
+    cases = (check_training_pool(data, plan, screening) if screening is not None
+             else validate([Case(**r) for r in data]))
     # Inspect the entire pool before sampling, even cells that get zero allocation.
     seen = development_inputs(plan)
     require(not {p["family"] for p in plan}.intersection(c.family for c in cases)
@@ -74,11 +77,11 @@ def _pool(path, plan):
     return list(groups.values())
 
 
-def materialize(recipe, seed, plan, pool=None):
+def materialize(recipe, seed, plan, pool=None, *, screening=None):
     """Select nested, intact families from a disjoint training source."""
     sources = defaultdict(list)
     if pool is not None:
-        for group in _pool(pool, plan):
+        for group in _pool(pool, plan, screening):
             sources[group[0].cell].append(group)
     arms = {"a": [], "b": []}
     for cell in sorted(recipe["a"]):

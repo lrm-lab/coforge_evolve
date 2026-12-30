@@ -67,13 +67,13 @@ class FakeCoForge:
             parent = int(get("--parent")) if "--parent" in cmd else None
             assert ("--alongside" in cmd) == bool(parent)
             assert not parent or parent in self.tasks
-            prev = int(get("--blocked-by")) if "--blocked-by" in cmd else None
+            prev = list(map(int, get("--blocked-by").split(","))) if "--blocked-by" in cmd else []
             row = self.tasks[n] = dict(number=n, id=str(uuid4()), messageId=get("--message-id"),
                 conversationId=self.channel, title=get("--title"), description=get("--description"),
                 owner=self._person(get("--assignee")), creator=self._person(self.actor), revision=1,
                 status=get("--status"), parent={"number": parent} if parent else None,
-                blockedBy=[{"number": prev}] if prev else [],
-                blocked=bool(prev and self.tasks[prev]["status"] not in ("done", "closed")))
+                blockedBy=[{"number": b} for b in prev],
+                blocked=any(self.tasks[b]["status"] not in ("done", "closed") for b in prev))
             self.history[n] = []
             self._event(n, "created", {"taskNumber": n, "status": row["status"]})
             self._event(n, "assignee_changed", {"assigneeType": "agent", "assigneeId": row["owner"]["id"]})

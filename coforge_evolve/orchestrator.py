@@ -3,19 +3,19 @@ import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import board, bootstrap, comms
+from . import board, bootstrap, comms, project, stream
 from .domains import digest, require, slug
 from .evolution import decide
 from .execution import validate_request, handoff
 from .pack import read
 
 
-def replay(ticket, goal):
+def replay(ticket, goal, domain="temporal"):
     """An independent reconstruction is possible only for the fixed rehearsal."""
     from .workflow import initialize, mock_rows, propose
     with TemporaryDirectory() as temp:
         pack = Path(temp)/"screen"
-        initialize(pack, ticket, goal, domain="temporal")
+        initialize(pack, ticket, goal, domain=domain)
         return propose(pack, mock_rows(pack), Path(temp)/"result")
 
 
@@ -33,23 +33,34 @@ class Master:
         require(mode != "rehearsal" or budget == 0, "rehearsals spend no model budget")
         return board.public(goal, 500)
 
-    def start(self, run_id, goal, target, message_id, owners, contact, mode, rounds, budget, gpu_owner="Master"):
+    def start(self, run_id, goal, target, message_id, owners, contact, mode, rounds, budget, gpu_owner="Master", domain=None):
         goal = self.validate_start(run_id, goal, message_id, mode, rounds, budget)
         require(gpu_owner in ("Master", "Runner"), "unknown GPU owner")
-        ids = bootstrap.team_ids(target, owners)
+        if "streams" in owners:
+            config = owners
+            ids = project.team_ids(config, target)
+            owners = project.plan(config)["owners"]
+            self.s["topology"] = config
+        else:
+            ids = bootstrap.team_ids(target, owners)
         comms.check_human(target, contact)
         self.s.update(schema=1, run_id=run_id, goal=goal, target=target, message_id=message_id,
                       owners=owners, ids=ids, contact=contact, mode=mode, rounds=rounds,
                       budget=budget, gpu_owner=gpu_owner, jobs={}, reserved=0, revision=1, attempt=1, round=1, history=[],
                       log=[], serial=0, outbox=[], parent=None, gate=None, plan="", receipts={},
                       phase="active", role="Diagnosis", current=None, training_authorized=False)
+        if domain:
+            self.s["domain"] = domain
         self._stage("Diagnosis")
         self.j.record("start", goal=goal, mode=mode)
         self.j.flush(self._send)
 
     def check_identity(self):
         s = self.s
-        require(s and bootstrap.team_ids(s["target"], s["owners"]) == s["ids"],
+        require(s, "no team state")
+        ids = (project.team_ids(s["topology"], s["target"]) if "topology" in s
+               else bootstrap.team_ids(s["target"], s["owners"]))
+        require(ids == s["ids"],
                 "wrong workspace or changed team. Reconcile before continuing")
         comms.check_human(s["target"], s["contact"])
 
@@ -58,10 +69,27 @@ class Master:
         return dict(run_id=s["run_id"], ticket=s["ticket"], goal=s["goal"], mode=s["mode"],
                     gpu_owner=s["gpu_owner"], master=s["owners"]["Master"][1:], contact=s["contact"][1:])
 
+    def _stream(self):
+        s, role = self.s, self.s["role"]
+        if "topology" not in s or role not in board.ROLES:
+            return None
+        step = s["topology"]["streams"][role]
+        if not step["workers"]:
+            return None
+        members = s["ids"]["members"]
+        names = [step["lead"], *step["workers"], *step["reviewers"]]
+        return dict(step, project=s["topology"]["project"], project_id=s["ids"]["project"],
+                    hub=s["target"], channel_id=s["ids"]["channels"][step["channel"]]["channel"],
+                    ids={name: members[name] for name in names})
+
     def _gate(self):
         s = self.s
-        self.j.queue("gate", data=dict(self._header(), role="Master", current=s["role"],
-                                      phase=s["phase"], gpu_report=s.get("gpu_report"), reserved=s["reserved"]))
+        gate = dict(self._header(), role="Master", current=s["role"], phase=s["phase"],
+                    gpu_report=s.get("gpu_report"), reserved=s["reserved"])
+        assignment = self._stream()
+        if assignment:
+            gate["stream_digest"] = digest(assignment)
+        self.j.queue("gate", data=gate)
 
     def _message(self, text, *, dm=False):
         self.j.queue("message", dm=dm, text=f"[{self.s['ticket']}] {text}")
@@ -90,6 +118,11 @@ class Master:
         previous = {"Generator": "Diagnosis", "Verifier": "Generator", "Runner": "Verifier"}.get(role)
         brief = dict(self._header(), role=role, parent=s["parent"],
                      assignee=s["owners"][role][1:], plan=s["plan"])
+        if s.get("domain"):
+            brief["domain"] = s["domain"]
+        assignment = self._stream()
+        if assignment:
+            brief["stream"] = assignment
         if previous:
             record = s["receipts"][previous]
             brief.update(previous=record["number"], evidence=record["ref"])
@@ -212,6 +245,8 @@ class Master:
         require(row["status"] == "done" and receipt, "done + a checked receipt required")
         board.verify_history(s["target"], row, s["owners"][role], done=True)
         board.receipt_ok(brief, receipt)
+        if "stream_tasks" in receipt:
+            stream.verify(brief, receipt["stream_tasks"], row["number"])
         outcome = receipt["outcome"]
         if outcome == "reported" and s["mode"] == "live" and s["gpu_owner"] == "Master":
             require(s.get("gpu_report") == {"ref": receipt["ref"], "digest": receipt["report_digest"]},
@@ -233,7 +268,7 @@ class Master:
                 s["receipts"] = {"Diagnosis": s["receipts"]["Diagnosis"]}
                 self._stage("Generator")
         elif outcome == "reported":
-            report = read(path) if path else replay(s["ticket"], s["goal"])
+            report = read(path) if path else replay(s["ticket"], s["goal"], s.get("domain", "temporal"))
             self._finish(report, receipt)
         else:
             self._stage(board.ROLES[board.ROLES.index(role)+1])

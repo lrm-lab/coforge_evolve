@@ -91,13 +91,14 @@ def workspace_info() -> dict:
     return result
 
 
-def _team(target: str, owners: dict) -> tuple[dict, dict]:
-    _validate_owners(owners)
+def _team(target: str, owners: dict, *, project=False, coordinator="Master") -> tuple[dict, dict]:
+    if not project:
+        _validate_owners(owners)
     if not isinstance(target, str) or not _CHANNEL.fullmatch(target):
         raise ValueError("expected a regular #channel")
     handle, agent_id, workspace_id = _caller()
-    if handle != owners["Master"]:
-        raise RuntimeError("run as the specified Master Agent")
+    if handle != owners[coordinator]:
+        raise RuntimeError(f"run as the specified {coordinator} Agent")
     roster = channel_roster(target)
     agents = _index(roster, "agents")
     caller = agents.get(handle, {})
@@ -114,9 +115,9 @@ def check_team(target: str, owners: dict) -> None:
     team_ids(target, owners)
 
 
-def team_ids(target: str, owners: dict) -> dict:
+def team_ids(target: str, owners: dict, *, project=False) -> dict:
     """Bind a role map to the server's current Workspace, channel and stable Agent IDs."""
-    roster, agents = _team(target, owners)
+    roster, agents = _team(target, owners, project=project)
     missing = [role for role, name in owners.items() if name not in agents]
     if missing:
         raise RuntimeError("missing channel Agents, run bootstrap for " + ", ".join(missing))
@@ -136,10 +137,17 @@ def _write(log, value: dict) -> None:
         os.close(directory)
 
 
-def _propose(target: str, name: str, role: str) -> str:
-    brief = next(work for key, _, _, work in _ROLES if key == role)
+def _propose(target: str, name: str, role: str, project=None) -> str:
+    lead = role.split("-")[0]
+    brief = next(work for key, _, _, work in _ROLES if key == lead)
+    if "-reviewer-" in role:
+        brief = "独立复核该分项的产物，验证反例，交付证据编号。"
+    elif "-worker-" in role:
+        brief = "在分项主管授权范围内执行。" + brief
     body = {"type": "agent:create", "name": name[1:],
             "description": f"CoForge Evolve {role}。{brief}"}
+    if project:
+        body.update(project=project, roleNote=role)
     # action prepare reads JSON on stdin, but returns a human-readable receipt.
     text = _run("action", "prepare", "--target", target, body=json.dumps(body, ensure_ascii=False))
     match = re.match(rf"Action card posted to {re.escape(target)} as message "
@@ -157,13 +165,15 @@ def _invite(target: str, name: str) -> None:
 
 
 def bootstrap(target: str, owners: dict, state: Path, *, apply: bool = False,
-              add_existing: bool = False) -> dict:
+              add_existing: bool = False, project=None, coordinator="Master") -> dict:
     """Reconcile against live rosters. A lost receipt never implies a safe retry."""
     if add_existing and not apply:
         raise ValueError("--add-existing requires --apply")
-    roster, agents = _team(target, owners)
+    roster, agents = _team(target, owners, project=project, coordinator=coordinator)
     scope = {"workspace": roster["workspaceId"], "channel": roster["channelId"],
-             "master": agents[owners["Master"]]["id"], "target": target, "owners": owners}
+             "master": agents[owners[coordinator]]["id"], "target": target, "owners": owners}
+    if project:
+        scope["project"] = project
     inventory = workspace_info()
     if inventory["workspace"]["id"] != scope["workspace"]:
         raise RuntimeError("Workspace changed during bootstrap")
@@ -209,7 +219,7 @@ def bootstrap(target: str, owners: dict, state: Path, *, apply: bool = False,
         with path.open("x", encoding="utf-8") as log:
             _write(log, {"pending": action, "handle": name})
             if action == "propose":
-                message = _propose(target, name, role)
+                message = _propose(target, name, role, project)
                 _write(log, {"message_id": message})
                 entry.update(state="await_human", message_id=message)
             else:
@@ -217,7 +227,7 @@ def bootstrap(target: str, owners: dict, state: Path, *, apply: bool = False,
                 _write(log, {"invited": name})
                 entry["state"] = "invited"
     if any(row["state"] == "invited" for row in roles.values()):
-        updated, members = _team(target, owners)
+        updated, members = _team(target, owners, project=project, coordinator=coordinator)
         if updated["channelId"] != scope["channel"] or updated["workspaceId"] != scope["workspace"]:
             raise RuntimeError("channel changed after invitation")
         for row in roles.values():
@@ -236,14 +246,23 @@ def main() -> None:
     parser.add_argument("--target", required=True)
     parser.add_argument("--owners", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True, help="persistent team receipt directory")
+    parser.add_argument("--stream", choices=["Diagnosis", "Generator", "Verifier", "Runner"],
+                        help="as the selected lead, assemble just your own stream")
     parser.add_argument("--apply", action="store_true", help="post missing Agent creation proposals")
     parser.add_argument("--add-existing", action="store_true", help="also invite existing workspace Agents")
     args = parser.parse_args()
     try:
-        result = bootstrap(args.target, json.loads(args.owners.read_text(encoding="utf-8")),
-                           args.state, apply=args.apply, add_existing=args.add_existing)
+        from .project import assemble, assemble_stream
+        owners = json.loads(args.owners.read_text(encoding="utf-8"))
+        if args.stream:
+            result = assemble_stream(owners, args.stream, args.target, args.state,
+                                     apply=args.apply, add_existing=args.add_existing)
+        elif "streams" in owners:
+            result = assemble(owners, args.target, args.state, apply=args.apply, add_existing=args.add_existing)
+        else:
+            result = bootstrap(args.target, owners, args.state, apply=args.apply, add_existing=args.add_existing)
         print(json.dumps(result, ensure_ascii=False, indent=2))
-    except (ValueError, RuntimeError, OSError) as exc:
+    except (KeyError, TypeError, ValueError, RuntimeError, OSError) as exc:
         parser.error(str(exc))
 
 
