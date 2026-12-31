@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from . import board, bootstrap, comms
+from . import board, bootstrap, comms, shards
 from .domains import digest, require, slug
 from .evolution import decide
 from .execution import validate_request, handoff
@@ -199,6 +199,7 @@ class Master:
         if "request" in brief and "request" not in s["brief"]:
             require(row["status"] == "in_progress" and not receipt and
                     brief == dict(s["brief"], request=brief["request"]), "unexpected GPU request")
+            shards.require_settled(s)
             validate_request(brief, brief["request"])
             board.verify_history(s["target"], row, s["owners"][role])
             s.update(brief=brief, phase="execution")
@@ -212,6 +213,7 @@ class Master:
         require(row["status"] == "done" and receipt, "done + a checked receipt required")
         board.verify_history(s["target"], row, s["owners"][role], done=True)
         board.receipt_ok(brief, receipt)
+        accepted = shards.require_settled(s)
         outcome = receipt["outcome"]
         if outcome == "reported" and s["mode"] == "live" and s["gpu_owner"] == "Master":
             require(s.get("gpu_report") == {"ref": receipt["ref"], "digest": receipt["report_digest"]},
@@ -221,7 +223,7 @@ class Master:
             return
         s.pop("awaiting_report", None)
         s["receipts"][role] = dict(receipt, number=s["current"])
-        self.j.record("receipt", role=role, number=s["current"], receipt=receipt)
+        self.j.record("receipt", role=role, number=s["current"], receipt=receipt, shards=accepted)
         if outcome == "blocked":
             self._hold("blocked", f"{role} 遇到阻碍，已暂停。", "请核对任务及数据权限，解决后通知 Master。")
         elif outcome == "rejected":
@@ -282,6 +284,7 @@ class Master:
             self._stage("Runner")
         elif action == "redirect":
             require(phase != "stopped", "use a new run after completion")
+            shards.require_settled(s)
             retire = (dict(ticket=s["ticket"], number=s["current"], role=s["role"])
                       if s["current"] else None)
             s.update(goal=board.public(goal, 500), revision=s["revision"]+1, round=1, attempt=1,
