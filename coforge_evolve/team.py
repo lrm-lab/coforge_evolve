@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-from . import board, bootstrap, comms
+from . import board, bootstrap, comms, shards
 from .domains import digest, require
 from .execution import verify_pack, request_gpu, reserve
 from .feedback import is_simulation
@@ -93,6 +93,8 @@ def view(s):
 
 
 def dispatch(a):
+    if a.action == "shard-report":
+        return shards.report(a.target, a.number, a.task_id, a.revision, a.ref)
     if a.action == "take":
         return take(a.target, a.number)
     if a.action == "prepare":
@@ -109,6 +111,11 @@ def dispatch(a):
         return view(read(j.path))
     with j.locked():
         controller = Master(j)
+        if a.action == "coordinate":
+            return shards.coordinate(controller, read(a.plan), a.apply)
+        if a.action == "roster":
+            controller.check_identity()
+            return shards.roster(j.data)
         if a.action == "reserve":
             return reserve(controller, a.pack, a.backend, a.approved_digest)
         if a.action == "start":
@@ -130,16 +137,23 @@ def dispatch(a):
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     sub = cli.add_subparsers(dest="action", required=True)
-    for name in ("start", "tick", "pause", "resume", "redirect", "retry", "budget", "recover",
+    for name in ("coordinate", "roster", "shard-report", "start", "tick", "pause", "resume", "redirect", "retry", "budget", "recover",
                  "status", "reserve", "handoff", "take", "prepare", "preflight", "rehearse", "deliver"):
         p = sub.add_parser(name)
-        if name in ("start", "take", "prepare", "preflight", "rehearse", "deliver"):
+        if name in ("shard-report", "start", "take", "prepare", "preflight", "rehearse", "deliver"):
             p.add_argument("--target", required=True)
-        if name in ("take", "prepare", "preflight", "rehearse", "deliver"):
+        if name in ("shard-report", "take", "prepare", "preflight", "rehearse", "deliver"):
             p.add_argument("--number", required=True, type=int)
         else:
             p.add_argument("--state", required=True, type=Path)
-        if name != "status":
+        if name == "shard-report":
+            p.add_argument("--task-id", required=True)
+            p.add_argument("--revision", required=True, type=int)
+            p.add_argument("--ref", required=True)
+        if name == "coordinate":
+            p.add_argument("--plan", required=True, type=Path)
+            p.add_argument("--apply", action="store_true")
+        elif name not in ("status", "roster"):
             p.add_argument("--apply", required=True, action="store_true",
                            help="perform authorized operations in the live CoForge channel")
         if name == "start":
