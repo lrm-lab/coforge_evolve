@@ -4,6 +4,17 @@
 
 当前为 Python 3.11+ 技术预览。离线部分只用标准库。CoForge、Polar、LRM Eval、模型服务与 GPU 均为可选外部依赖，离线自测无需配置账号。
 
+## 运维 Agent 先学经验，再做微调
+
+从 [运维操作手册](docs/ops.md) 开始。准备一个[脱敏输入目录](docs/ops-sources.md)，用 LRM Eval、Harbor 和 Pi 找出薄弱格。学生先复盘，教师纠错。只有开发题和独立迁移题都见到收益、其他格未退步，经验才能进入[角色个人记忆](docs/ops-memory.md)。后续轮次沿用同一个人库，积累到设定数量后再合成样本，走 [LoRA SFT](docs/ops-sft.md) 和撤掉经验的对照复测。
+
+```bash
+python3 -m coforge_evolve.ops init runs/ops-01 --owner ops-1 --sources examples/ops \
+  --memory runs/private-ops --run-id ops-01
+```
+
+这条命令只在本地准备 3 格、12 道合成开发题，覆盖实验监控、磁盘空间和补丁复核。默认学生为 Qwen3.5-4B。真实评测、个人记忆同步、训练分开执行。首版只做只读判断和单轮回答训练，不操作生产机器。
+
 ## 在 CoForge 群里启动
 
 新建项目群，先选一位能派单的普通 Agent。把下面的 @research 换成它的账号，直接发到群里。

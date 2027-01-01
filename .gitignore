@@ -10,3 +10,4 @@ build/
 dist/
 runs/
 *.jsonl
+notes.sqlite3*
